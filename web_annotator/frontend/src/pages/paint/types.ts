@@ -1,15 +1,5 @@
 /** 蒙版页的数据类型定义. */
 
-/** 图片列表项（`GET /paint/images`）. */
-export interface PaintImageItem {
-  path: string;
-  stem: string;
-  has_mask: boolean;
-  width: number;
-  height: number;
-  thumbnail_hash: string;
-}
-
 /** 单张图片的已解码视觉与蒙版图像. */
 export interface LoadedEntry {
   image: HTMLImageElement;

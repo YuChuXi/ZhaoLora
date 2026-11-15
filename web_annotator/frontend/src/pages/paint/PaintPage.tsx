@@ -16,19 +16,31 @@ import { Slider } from '@/components/ui/controls';
 import { Input, Select } from '@/components/ui/input';
 import { Toolbar, ToolbarDivider } from '@/components/ui/toolbar';
 import { useJob, useStatus } from '@/components/ui/status';
+import { ImageSortControls } from '@/components/ui/image-sort';
+import {
+  imageSortOptions,
+  imageSortPayload,
+  readImageSort,
+  sortImages,
+  type ImageSortConfig,
+} from '@/lib/sort';
+import { useScoreItems } from '@/lib/scoreItems';
 import { cn } from '@/lib/utils';
+import type { ImageListItem } from '@/lib/types';
 import {
   alphaToPngBlob,
   applyTemplateRegion,
   clearMask,
   createMaskSurface,
+  disposeSurface,
   fillMask,
   readAlpha,
   readMaskRegion,
+  renderMask,
   stampDisc,
   strokeLine,
+  uploadMask,
   type MaskSurface,
-  type StencilCache,
 } from './mask';
 import { buildTemplatePayload, decodeServerTemplate, templateFromRegion } from './templates';
 import { slotKey, TemplateDialog, type MergeMode } from './TemplateDialog';
@@ -39,7 +51,6 @@ import type {
   FloatingTemplate,
   LoadedEntry,
   MaskTemplate,
-  PaintImageItem,
   PaintInputs,
   Point,
   TemplatesPayload,
@@ -265,6 +276,7 @@ function readPaintSettings(value: unknown): PaintInputs {
  *
  * Callers:
  *   - `frontend/src/pages/paint/PaintPage.tsx:patchInputs`
+ *   - `frontend/src/pages/paint/PaintPage.tsx:changeSort`
  */
 function settingsPayload(inputs: PaintInputs): Record<string, unknown> {
   return {
@@ -413,16 +425,20 @@ export function PaintPage() {
   const { notify, saveSettings } = app;
   const sourceDir = app.dirs[0] ?? 'main';
 
-  const [images, setImages] = useState<PaintImageItem[]>([]);
-  const itemsRef = useRef<PaintImageItem[]>([]);
+  const [images, setImages] = useState<ImageListItem[]>([]);
+  const itemsRef = useRef<ImageListItem[]>([]);
   const [index, setIndexState] = useState(0);
   const indexRef = useRef(0);
   const [inputs, setInputs] = useState<PaintInputs>(() => readPaintSettings(app.settings.paint));
   const inputsRef = useRef(inputs);
+  const [sort, setSort] = useState<ImageSortConfig>(() => readImageSort(app.settings.paint));
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
+  const scoreItems = useScoreItems(notify);
+  const sortOptions = useMemo(() => imageSortOptions(scoreItems), [scoreItems]);
   const [size, setSizeState] = useState({ w: 0, h: 0 });
   const sizeRef = useRef(size);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const viewportRef = useRef(viewport);
   const [cacheVersion, setCacheVersion] = useState(0);
   const [imageTick, setImageTick] = useState(0);
   const [filmstripOpen, setFilmstripOpen] = useState(false);
@@ -445,10 +461,7 @@ export function PaintPage() {
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const composeRef = useRef<HTMLCanvasElement | null>(null);
-  const baseImageRef = useRef<HTMLImageElement | null>(null);
   const maskSurfaceRef = useRef<MaskSurface | null>(null);
-  const stencilRef = useRef<StencilCache>(new Map());
   const cacheRef = useRef<Map<string, LoadedEntry>>(new Map());
   const pendingRef = useRef<Map<string, Promise<LoadedEntry>>>(new Map());
   const loadTokenRef = useRef(0);
@@ -473,7 +486,7 @@ export function PaintPage() {
    * 同步图片列表到引用与状态.
    *
    * Args:
-   *   next (PaintImageItem[]): 新的图片列表.
+   *   next (ImageListItem[]): 新的图片列表.
    *
    * Returns:
    *   void: 无返回值.
@@ -481,7 +494,7 @@ export function PaintPage() {
    * Callers:
    *   - 列表加载、保存与模板/生成任务完成路径.
    */
-  const applyItems = useCallback((next: PaintImageItem[]) => {
+  const applyItems = useCallback((next: ImageListItem[]) => {
     itemsRef.current = next;
     setImages(next);
   }, []);
@@ -606,7 +619,9 @@ export function PaintPage() {
       const next = { ...inputsRef.current, ...patch };
       inputsRef.current = next;
       setInputs(next);
-      if (persist) saveSettings({ paint: settingsPayload(next) });
+      if (persist) {
+        saveSettings({ paint: { ...settingsPayload(next), ...imageSortPayload(sortRef.current) } });
+      }
     },
     [saveSettings],
   );
@@ -635,12 +650,12 @@ export function PaintPage() {
    *   无.
    *
    * Returns:
-   *   PaintImageItem | null: 当前项；列表为空时为 null.
+   *   ImageListItem | null: 当前项；列表为空时为 null.
    *
    * Callers:
    *   - `frontend/src/pages/paint/PaintPage.tsx` 保存、切图与任务完成路径.
    */
-  const currentItem = (): PaintImageItem | null => itemsRef.current[indexRef.current] ?? null;
+  const currentItem = (): ImageListItem | null => itemsRef.current[indexRef.current] ?? null;
 
   const view = useMemo<CanvasView>(() => {
     const { w, h } = size;
@@ -679,58 +694,9 @@ export function PaintPage() {
    */
   const drawDisplay = useCallback(() => {
     renderScheduledRef.current = false;
-    const canvas = displayCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const viewportSize = viewportRef.current;
-    const currentView = viewRef.current;
-    const ratio = window.devicePixelRatio || 1;
-    const vw = Math.max(1, viewportSize.width);
-    const vh = Math.max(1, viewportSize.height);
-    const pixelWidth = Math.round(vw * ratio);
-    const pixelHeight = Math.round(vh * ratio);
-    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-      canvas.width = pixelWidth;
-      canvas.height = pixelHeight;
-    }
-    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, vw, vh);
-    const { w, h } = sizeRef.current;
-    const base = baseImageRef.current;
-    const mask = maskSurfaceRef.current;
-    if (!w || !h || !base || !mask) return;
-    let compose = composeRef.current;
-    if (!compose || compose.width !== w || compose.height !== h) {
-      compose = document.createElement('canvas');
-      compose.width = w;
-      compose.height = h;
-      composeRef.current = compose;
-    }
-    const composeCtx = compose.getContext('2d');
-    if (!composeCtx) return;
-    composeCtx.clearRect(0, 0, w, h);
-    composeCtx.globalCompositeOperation = 'source-over';
-    if (redModeRef.current) {
-      composeCtx.fillStyle = 'rgba(255, 0, 0, 0.5)';
-      composeCtx.fillRect(0, 0, w, h);
-      composeCtx.globalCompositeOperation = 'destination-out';
-      composeCtx.drawImage(mask.canvas, 0, 0, w, h);
-      composeCtx.globalCompositeOperation = 'source-over';
-      ctx.drawImage(base, currentView.left, currentView.top, currentView.width, currentView.height);
-    } else {
-      composeCtx.drawImage(base, 0, 0, w, h);
-      composeCtx.globalCompositeOperation = 'destination-in';
-      composeCtx.drawImage(mask.canvas, 0, 0, w, h);
-      composeCtx.globalCompositeOperation = 'source-over';
-    }
-    ctx.drawImage(
-      compose,
-      currentView.left,
-      currentView.top,
-      currentView.width,
-      currentView.height,
-    );
+    const surface = maskSurfaceRef.current;
+    if (!surface) return;
+    renderMask(surface, redModeRef.current);
   }, []);
 
   /**
@@ -874,10 +840,10 @@ export function PaintPage() {
       const view = viewRef.current;
       if (!view.scale) return null;
       const rect = canvas.getBoundingClientRect();
-      const left = rect.left + view.left;
-      const top = rect.top + view.top;
-      const right = left + view.width;
-      const bottom = top + view.height;
+      const left = rect.left;
+      const top = rect.top;
+      const right = left + rect.width;
+      const bottom = top + rect.height;
       if (!clampToImage && (clientX < left || clientX > right || clientY < top || clientY > bottom)) {
         return null;
       }
@@ -908,7 +874,7 @@ export function PaintPage() {
     (point: Point, value: number) => {
       const surface = maskSurfaceRef.current;
       if (!surface) return;
-      stampDisc(surface.ctx, stencilRef.current, point.x, point.y, brushRadiusRef.current, value);
+      stampDisc(surface, point.x, point.y, brushRadiusRef.current, value);
       scheduleRender();
     },
     [scheduleRender],
@@ -934,8 +900,7 @@ export function PaintPage() {
       const surface = maskSurfaceRef.current;
       if (!surface) return;
       strokeLine(
-        surface.ctx,
-        stencilRef.current,
+        surface,
         from.x,
         from.y,
         to.x,
@@ -964,7 +929,7 @@ export function PaintPage() {
     const surface = maskSurfaceRef.current;
     const { w, h } = sizeRef.current;
     if (!surface || !w || !h) return;
-    clearMask(surface.ctx, w, h);
+    clearMask(surface);
     modifiedRef.current = true;
     scheduleRender();
   }, [scheduleRender]);
@@ -986,7 +951,7 @@ export function PaintPage() {
       const surface = maskSurfaceRef.current;
       const { w, h } = sizeRef.current;
       if (!surface || !w || !h) return;
-      fillMask(surface.ctx, w, h, value);
+      fillMask(surface, value);
       modifiedRef.current = true;
       scheduleRender();
     },
@@ -1009,7 +974,7 @@ export function PaintPage() {
     const surface = maskSurfaceRef.current;
     const { w, h } = sizeRef.current;
     if (!surface || !w || !h) return;
-    fillMask(surface.ctx, w, h, inputsRef.current.defaultAlpha);
+    fillMask(surface, inputsRef.current.defaultAlpha);
     modifiedRef.current = true;
     scheduleRender();
   }, [scheduleRender]);
@@ -1047,8 +1012,8 @@ export function PaintPage() {
       const surface = maskSurfaceRef.current;
       const { w, h } = sizeRef.current;
       if (!item || !surface || !w || !h) return;
-      if (!force && !modifiedRef.current && item.has_mask) return;
-      const alpha = readAlpha(surface.ctx, w, h);
+      if (!force && !modifiedRef.current && item.marked) return;
+      const alpha = readAlpha(surface);
       const blob = await alphaToPngBlob(alpha, w, h);
       const response = await fetch(
         `${apiPath('/paint/upload-mask')}?path=${encodeURIComponent(item.path)}`,
@@ -1065,7 +1030,7 @@ export function PaintPage() {
       if (currentItem()?.path === item.path) modifiedRef.current = false;
       applyItems(
         itemsRef.current.map((entry) =>
-          entry.path === item.path ? { ...entry, has_mask: true } : entry,
+          entry.path === item.path ? { ...entry, marked: true } : entry,
         ),
       );
       const cached = cacheRef.current.get(item.path);
@@ -1091,13 +1056,12 @@ export function PaintPage() {
     const item = currentItem();
     const surface = maskSurfaceRef.current;
     const { w, h } = sizeRef.current;
-    if (!item || !surface || !item.has_mask || !w || !h) return;
+    if (!item || !surface || !item.marked || !w || !h) return;
     const blob = await fetchBlob(
       `${apiPath('/paint/mask')}?path=${encodeURIComponent(item.path)}`,
     );
     const image = await decodeBlob(blob);
-    surface.ctx.clearRect(0, 0, w, h);
-    surface.ctx.drawImage(image, 0, 0, w, h);
+    uploadMask(surface, image);
     const cached = cacheRef.current.get(item.path);
     if (cached) {
       cached.mask = image;
@@ -1127,12 +1091,11 @@ export function PaintPage() {
         cacheRef.current.clear();
         setCacheVersion((version) => version + 1);
         const path = currentItem()?.path ?? null;
-        const list = await request<PaintImageItem[]>(
-          `${apiPath('/paint/images')}?dir=${encodeURIComponent(sourceDir)}`,
-        );
-        applyItems(list);
+        const list = await api.listImages('paint', [sourceDir]);
+        const ordered = sortImages(list, sortRef.current, (item) => item.marked);
+        applyItems(ordered);
         if (!path) return;
-        const nextIndex = list.findIndex((entry) => entry.path === path);
+        const nextIndex = ordered.findIndex((entry) => entry.path === path);
         if (nextIndex < 0) return;
         applyIndex(nextIndex);
         await reloadCurrentMask();
@@ -1142,7 +1105,7 @@ export function PaintPage() {
       if (!item) return;
       applyItems(
         itemsRef.current.map((entry) =>
-          entry.path === item.path ? { ...entry, has_mask: true } : entry,
+          entry.path === item.path ? { ...entry, marked: true } : entry,
         ),
       );
       await reloadCurrentMask();
@@ -1201,7 +1164,7 @@ export function PaintPage() {
    * 加载单张图片的视觉与蒙版.
    *
    * Args:
-   *   item (PaintImageItem): 列表项.
+   *   item (ImageListItem): 列表项.
    *
    * Returns:
    *   Promise<LoadedEntry>: 解码后的视觉、蒙版与工作尺寸.
@@ -1209,9 +1172,9 @@ export function PaintPage() {
    * Callers:
    *   - `frontend/src/pages/paint/PaintPage.tsx:preloadEntry`
    */
-  const loadEntry = useCallback(async (item: PaintImageItem): Promise<LoadedEntry> => {
+  const loadEntry = useCallback(async (item: ImageListItem): Promise<LoadedEntry> => {
     const visual = fetchBlob(`${apiPath('/paint/image')}?path=${encodeURIComponent(item.path)}`);
-    const mask = item.has_mask
+    const mask = item.marked
       ? fetchBlob(`${apiPath('/paint/mask')}?path=${encodeURIComponent(item.path)}`)
       : Promise.resolve(null);
     const [visualBlob, maskBlob] = await Promise.all([visual, mask]);
@@ -1229,7 +1192,7 @@ export function PaintPage() {
    * 预加载单张图片，命中缓存或进行中的请求时直接复用.
    *
    * Args:
-   *   item (PaintImageItem): 列表项.
+   *   item (ImageListItem): 列表项.
    *
    * Returns:
    *   Promise<LoadedEntry>: 解码后的条目.
@@ -1239,7 +1202,7 @@ export function PaintPage() {
    *   - `frontend/src/pages/paint/PaintPage.tsx:preloadNeighbors`
    */
   const preloadEntry = useCallback(
-    async (item: PaintImageItem): Promise<LoadedEntry> => {
+    async (item: ImageListItem): Promise<LoadedEntry> => {
       const cached = cacheRef.current.get(item.path);
       if (cached) return cached;
       const pending = pendingRef.current.get(item.path);
@@ -1386,11 +1349,14 @@ export function PaintPage() {
         return;
       }
       if (token !== loadTokenRef.current) return;
-      const surface = createMaskSurface(entry.w, entry.h);
-      if (entry.mask) surface.ctx.drawImage(entry.mask, 0, 0, entry.w, entry.h);
-      else fillMask(surface.ctx, entry.w, entry.h, inputsRef.current.defaultAlpha);
+      const canvas = displayCanvasRef.current;
+      if (!canvas) return;
+      const previous = maskSurfaceRef.current;
+      if (previous) disposeSurface(previous);
+      const surface = createMaskSurface(canvas, entry.w, entry.h, entry.image);
+      if (entry.mask) uploadMask(surface, entry.mask);
+      else fillMask(surface, inputsRef.current.defaultAlpha);
       maskSurfaceRef.current = surface;
-      baseImageRef.current = entry.image;
       applySize({ w: entry.w, h: entry.h });
       applyIndex(nextIndex);
       modifiedRef.current = false;
@@ -1425,18 +1391,16 @@ export function PaintPage() {
     async (dir: string) => {
       const token = listTokenRef.current + 1;
       listTokenRef.current = token;
-      const list = await request<PaintImageItem[]>(
-        `${apiPath('/paint/images')}?dir=${encodeURIComponent(dir)}`,
-      );
+      const list = await api.listImages('paint', [dir]);
       if (token !== listTokenRef.current) return;
+      const ordered = sortImages(list, sortRef.current, (item) => item.marked);
       cacheRef.current.clear();
       pendingRef.current.clear();
       preloadErrorRef.current = false;
       setCacheVersion((version) => version + 1);
-      applyItems(list);
-      if (!list.length) {
+      applyItems(ordered);
+      if (!ordered.length) {
         maskSurfaceRef.current = null;
-        baseImageRef.current = null;
         applySize({ w: 0, h: 0 });
         setImageTick((tick) => tick + 1);
         notify('没有图片');
@@ -1445,6 +1409,32 @@ export function PaintPage() {
       await loadIndex(0);
     },
     [applyItems, applySize, loadIndex, notify],
+  );
+
+  /**
+   * 切换排序方式并保持当前图片.
+   *
+   * Args:
+   *   next (ImageSortConfig): 新的排序配置.
+   *
+   * Returns:
+   *   void: 无返回值.
+   *
+   * Callers:
+   *   - 工具栏排序控件.
+   */
+  const changeSort = useCallback(
+    (next: ImageSortConfig) => {
+      sortRef.current = next;
+      setSort(next);
+      saveSettings({ paint: { ...settingsPayload(inputsRef.current), ...imageSortPayload(next) } });
+      const path = itemsRef.current[indexRef.current]?.path ?? '';
+      const ordered = sortImages(itemsRef.current, next, (item) => item.marked);
+      applyItems(ordered);
+      const at = ordered.findIndex((item) => item.path === path);
+      if (at >= 0) applyIndex(at);
+    },
+    [applyIndex, applyItems, saveSettings],
   );
 
   /**
@@ -1711,7 +1701,7 @@ export function PaintPage() {
       notify('模板区域过小, 请调整后重试');
       return;
     }
-    const data = readMaskRegion(surface.ctx, x0, y0, tw, th);
+    const data = readMaskRegion(surface, x0, y0, tw, th);
     const template = templateFromRegion(data, tw, th, source.anchors);
     const slots = [...templatesRef.current];
     slots[source.slot] = template;
@@ -1751,7 +1741,7 @@ export function PaintPage() {
       applyFloatingState(null);
       return;
     }
-    applyTemplateRegion(surface.ctx, w, h, source, mergeModeRef.current === 'max');
+    applyTemplateRegion(surface, source, mergeModeRef.current === 'max');
     modifiedRef.current = true;
     applyFloatingState(null);
     scheduleRender();
@@ -2228,9 +2218,7 @@ export function PaintPage() {
     const target = wrapRef.current;
     if (!target) return;
     const update = () => {
-      const next = { width: target.clientWidth, height: target.clientHeight };
-      viewportRef.current = next;
-      setViewport(next);
+      setViewport({ width: target.clientWidth, height: target.clientHeight });
     };
     update();
     const observer = new ResizeObserver(update);
@@ -2366,7 +2354,7 @@ export function PaintPage() {
   }, [stopStrokeTracking]);
 
   const current = images[index] ?? null;
-  const doneCount = images.filter((item) => item.has_mask).length;
+  const doneCount = images.filter((item) => item.marked).length;
   const buffer = useMemo(() => {
     void cacheVersion;
     const position = indexRef.current;
@@ -2470,7 +2458,7 @@ export function PaintPage() {
       },
       { kind: 'resource', name: '尺寸', value: size.w ? `${size.w}×${size.h}` : '-' },
     ],
-    [current?.stem ?? '', current ? (current.has_mask ? '已标注' : '待标注') : '']
+    [current?.stem ?? '', current ? (current.marked ? '已标注' : '待标注') : '']
       .filter(Boolean)
       .join(' · '),
   );
@@ -2494,6 +2482,8 @@ export function PaintPage() {
         >
           保存
         </Button>
+        <ToolbarDivider />
+        <ImageSortControls config={sort} options={sortOptions} onChange={changeSort} />
         <ToolbarDivider />
         <Button
           onClick={() => setGenerateOpen(true)}
@@ -2628,7 +2618,16 @@ export function PaintPage() {
             background: backgroundCss(inputs),
           }}
         />
-        <canvas ref={displayCanvasRef} className="absolute inset-0 block h-full w-full" />
+        <canvas
+          ref={displayCanvasRef}
+          className="absolute block"
+          style={{
+            width: view.width,
+            height: view.height,
+            left: view.left,
+            top: view.top,
+          }}
+        />
         <div
           ref={brushPreviewRef}
           className="pointer-events-none absolute z-10 hidden rounded-full border border-white bg-white/10 shadow-[0_0_0_1px_#000]"

@@ -263,6 +263,10 @@ Vite 生成，其中的脚本与样式引用已按 `base` 重写；服务端不�
    `API.watchJob`。
 3. 数据集作用域：路径形如 `/api/d/{dataset}/...`；前端一律经 `API.apiPath` 构造。
 4. 文件访问：业务代码不得自行拼接路径访问根目录之外，统一用 `resolve_path` / `resolve_under`。
+5. 图片目录列表只有一个端点 `GET /images?view=filter|crop|paint|caption`，模型统一为
+   `ImageListItem`，构建集中在 `services/dataset/listing.py`。新增页面视图只在那里增加
+   视图与所需状态字段，禁止另设列表端点或列表模型；前端统一经 `API.listImages(view, dirs)`
+   取数，排序统一用 `lib/sort.ts:sortItems` 与 `components/ui/image-sort` 控件。
 
 ## 7. 命名与术语
 
