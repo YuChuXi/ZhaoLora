@@ -44,27 +44,37 @@ class AnnotatorState(BaseModel):
 
 
 class ImageThumbItem(BaseModel):
-    """图片缩略图列表项基类(含路径 / stem / 原始尺寸 / 缩略图 hash)."""
+    """图片缩略图列表项基类(含路径 / stem / 原始尺寸 / 缩略图 hash / 文件大小)."""
 
     path: str
     stem: str
     width: int = 0
     height: int = 0
     thumbnail_hash: str = ""
+    size: int = 0
 
 
-class FilterImageItem(ImageThumbItem):
-    """筛选页图片列表项."""
+class ImageListItem(ImageThumbItem):
+    """图片目录列表项, 筛选 / 裁剪 / 蒙版 / 描述四个视图共用.
 
-    suffix: str
-    size: int = Field(ge=0)
+    各视图只填充当前页面需要的状态字段, 其余保持默认值:
+
+    - 筛选: ``selected`` / ``trashed`` / ``siblings`` / 排序字段.
+    - 裁剪: ``marked`` 与排序字段.
+    - 蒙版: ``marked`` 与排序字段.
+    - 描述: ``captions``.
+    """
+
+    suffix: str = ""
+    dir: str = ""
     siblings: list[str] = Field(default_factory=list)
     selected: bool = False
     trashed: bool = False
-    dir: str = ""
+    marked: bool = False
+    captions: list[str] = Field(default_factory=list)
+    posted_at: str = ""
     aesthetic: float | None = None
     scores: dict[str, float] = Field(default_factory=dict, description="评分项 key → 分数")
-    posted_at: str = ""
 
 
 class SimilarItem(BaseModel):

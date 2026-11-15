@@ -14,7 +14,6 @@ from PIL import Image
 
 from routes.deps import DatasetDep, resolve_path
 from services.core.atomic import atomic_write_text
-from services.core.thumbnailer import image_size
 from services.dataset.crop import clamp_target_size, match_config
 from services.dataset.runtime import Dataset
 from services.dataset.workdir import RESERVED_DIR_NAMES, VIDEO_DIRNAME, WorkDir
@@ -25,7 +24,6 @@ from services.models import (
     CropPartRecord,
     CropSaveResponse,
     CropSavedItem,
-    ImageThumbItem,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,43 +165,6 @@ def _resolve_out_path(ds: Dataset, stem: str, part_name: str, source: WorkDir) -
     if source.prefix and source.prefix.lower() == ds.crops_dir.name:
         raise HTTPException(400, "源目录为 crops 时未命名选区无处可写, 请填写部位名")
     return ds.crops_dir / f"{stem}.png"
-
-
-@router.get("/images")
-def list_crop_images(ds: DatasetDep, dir: str = Query("main")) -> list[ImageThumbItem]:
-    """列出指定工作目录下的源图清单(自然序).
-
-    Args:
-        ds (Dataset): 当前数据集, 由依赖注入提供.
-        dir (str): 源工作目录名(数据集根下一级子目录, 默认 main).
-
-    Returns:
-        list[ImageThumbItem]: 图片清单, ``path`` 为数据集根相对路径
-            (如 ``main/foo.png``), 含 stem/尺寸/缩略图哈希.
-
-    Raises:
-        HTTPException: 目录名非法或不存在时抛出 400.
-
-    Callers:
-        - ``frontend/src/pages/crop/CropPage.tsx``
-    """
-    try:
-        work = ds.work_dir(dir)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    result: list[ImageThumbItem] = []
-    for img in work.images():
-        w, h = image_size(img.abs)
-        result.append(
-            ImageThumbItem(
-                path=img.rel,
-                stem=img.stem,
-                thumbnail_hash=ds.thumbnailer.hash_for(img.rel),
-                width=w,
-                height=h,
-            )
-        )
-    return result
 
 
 @router.get("/state")

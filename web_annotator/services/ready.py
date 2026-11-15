@@ -28,7 +28,7 @@ from services.models import (
     ReadyTomlResult,
     WorkDirInfo,
 )
-from services.analysis.caption import load_captions
+from services.dataset.captions import load_captions
 from services.dataset.runtime import Dataset
 from services.dataset.workdir import (
     NON_BROWSABLE_DIRS,

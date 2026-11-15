@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from services.models.dataset import ImageThumbItem, WorkDirInfo
+from services.models.dataset import ImageListItem, WorkDirInfo
 
 # 描述模式: 粗略(仅焦点与要点) / 详细(全实体属性与空间关系), 顺序即 captions.json 中的条目顺序
 CAPTION_MODES = ("coarse", "detailed")
@@ -76,12 +76,6 @@ class CaptionBody(BaseModel):
     force: bool = Field(False, description="是否先清空本次待处理图片的已有描述再重新标注")
 
 
-class CaptionListBody(BaseModel):
-    """描述页图片列表请求."""
-
-    dirs: list[str] | None = Field(default=None, description="子目录名, 空/省略=全选")
-
-
 class CaptionDeleteBody(BaseModel):
     """描述删除请求."""
 
@@ -94,20 +88,6 @@ class CaptionDeleteResponse(BaseModel):
     deleted: int = Field(..., description="实际删除描述条目的图片数量")
 
 
-class CaptionImageItem(ImageThumbItem):
-    """描述页单张图片及其 captions.json 现状."""
-
-    dir: str
-    captions: list[str] = Field(default_factory=list, description="captions.json 中该图片的描述列表, 空表示未描述")
-
-
-class CaptionListResponse(BaseModel):
-    """描述页图片列表响应."""
-
-    items: list[CaptionImageItem] = Field(default_factory=list)
-    dirs: list[str] = Field(default_factory=list)
-
-
 class CaptionResult(BaseModel):
     """描述任务结束结果."""
 
@@ -115,7 +95,7 @@ class CaptionResult(BaseModel):
     ok: int = 0
     failed: int = 0
     skipped: int = 0
-    items: list[CaptionImageItem] = Field(default_factory=list)
+    items: list[ImageListItem] = Field(default_factory=list)
 
 
 class CaptionRuleTemplateInfo(BaseModel):

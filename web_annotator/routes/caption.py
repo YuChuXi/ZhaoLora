@@ -12,24 +12,18 @@ from services.analysis.caption import (
     FILTER_PRESETS,
     RULE_TEMPLATES,
     SYSTEM_PROMPT_TEMPLATES,
-    load_captions,
     openai_status,
     run_caption,
-    write_captions,
 )
+from services.dataset.captions import load_captions, write_captions
 from services.analysis.wd14 import DEFAULT_THRESHOLD
 from services.core.jobs import EmitFn, JobProgress
-from services.core.thumbnailer import image_size
-from services.dataset.workdir import WorkImage
 from services.models import (
     CaptionBody,
     CaptionDeleteBody,
     CaptionDeleteResponse,
     CaptionDirsResponse,
     CaptionFilterPreset,
-    CaptionImageItem,
-    CaptionListBody,
-    CaptionListResponse,
     CaptionResult,
     CaptionRuleTemplateInfo,
     JobSubmitResponse,
@@ -68,70 +62,6 @@ async def dirs(ds: DatasetDep) -> CaptionDirsResponse:
             for label, (mode, pattern) in FILTER_PRESETS.items()
         ],
         default_wd14_threshold=DEFAULT_THRESHOLD,
-    )
-
-
-def _build_item(
-    img: WorkImage,
-    captions: dict[str, list[str]],
-    thumbnailer,
-) -> CaptionImageItem:
-    """构建描述页单张图片条目.
-
-    Args:
-        img (WorkImage): 图片及其工作目录.
-        captions (dict[str, list[str]]): 该工作目录的 ``captions.json`` 内容.
-        thumbnailer: 缩略图管理器.
-
-    Returns:
-        CaptionImageItem: 含尺寸、缩略图 hash 与现有描述的条目.
-
-    Callers:
-        - ``routes/caption.py:list_images``
-    """
-    width, height = image_size(img.abs) if img.abs.is_file() else (0, 0)
-    return CaptionImageItem(
-        path=img.rel,
-        stem=img.stem,
-        width=width,
-        height=height,
-        thumbnail_hash=thumbnailer.hash_for(img.rel),
-        dir=img.work.name,
-        captions=captions.get(img.abs.name, []),
-    )
-
-
-@router.post("/list")
-def list_images(ds: DatasetDep, body: CaptionListBody) -> CaptionListResponse:
-    """列出所选目录内图片及其 ``captions.json`` 现状.
-
-    Args:
-        ds (Dataset): 当前数据集, 由路由依赖注入.
-        body (CaptionListBody): 目录列表请求.
-
-    Returns:
-        CaptionListResponse: 图片条目列表.
-
-    Raises:
-        HTTPException: 未选择目录时返回 400.
-
-    Callers:
-        - ``frontend/src/pages/caption/CaptionPage.tsx``
-    """
-    selected = ds.select(body.dirs)
-    if not selected:
-        raise HTTPException(400, "请选择目录")
-
-    thumbnailer = ds.thumbnailer
-    items: list[CaptionImageItem] = []
-    for work in selected:
-        store = load_captions(work.path)
-        for img in work.images():
-            items.append(_build_item(img, store, thumbnailer))
-
-    return CaptionListResponse(
-        items=items,
-        dirs=[w.name for w in selected],
     )
 
 

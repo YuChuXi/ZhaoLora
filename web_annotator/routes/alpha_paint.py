@@ -13,12 +13,11 @@ from PIL import Image
 
 from routes.deps import DatasetDep, resolve_path
 from services.core.atomic import atomic_write_bytes
-from services.core.thumbnailer import image_size
+from services.dataset.listing import canvas_size
 from services.dataset.runtime import Dataset
-from services.state.mask import has_mask, load_mask, mask_out_path, save_mask
+from services.state.mask import load_mask, mask_out_path, save_mask
 from services.state.mask_templates import load_templates, save_templates
 from services.models import (
-    PaintImageItem,
     PaintSaveResponse,
     TemplateItem,
     TemplatesPayload,
@@ -30,79 +29,13 @@ router = APIRouter(prefix="/paint", tags=["paint"])
 
 # 蒙版页视觉预览长边上限(px): 预览仅用于展示, 压缩后降低传输量
 _PAINT_PREVIEW_MAX = 2048
-# 蒙板工作分辨率上限(px): 超大原图不直接按原分辨率开 WebGL 画布, 否则超出纹理/视口
-# 上限会只渲染局部、画笔错位. 列表尺寸/视觉/蒙版/画布四者统一钳制到该长边.
-_PAINT_CANVAS_MAX = 2048
-
-
-def _canvas_size(path: Path) -> tuple[int, int]:
-    """钳制到蒙板工作分辨率的尺寸(长边不超过 _PAINT_CANVAS_MAX).
-
-    Args:
-        path: 图片绝对路径.
-
-    Returns:
-        tuple[int, int]: 钳制后的 (width, height); 原图长边未超限时即原尺寸.
-
-    Raises:
-        OSError: 无法读取图片尺寸.
-
-    Callers:
-        - ``routes/alpha_paint.py:list_paint_images``
-        - ``routes/alpha_paint.py:get_existing_mask``
-    """
-    w, h = image_size(path)
-    longest = max(w, h)
-    if longest <= _PAINT_CANVAS_MAX:
-        return w, h
-    s = _PAINT_CANVAS_MAX / longest
-    return max(1, round(w * s)), max(1, round(h * s))
-
-
-@router.get("/images")
-def list_paint_images(ds: DatasetDep, dir: str = "main") -> list[PaintImageItem]:
-    """列出指定子目录下图片及 mask 是否存在.
-
-    按 has_mask 升序排序(未绘制在前), 便于切帧.
-
-    Args:
-        ds (Dataset): 当前数据集, 由依赖注入提供.
-        dir (str): 子目录名, 默认 ``main``.
-
-    Returns:
-        list[PaintImageItem]: 图片清单, 含路径/stem/尺寸/缩略图哈希/是否有蒙板.
-
-    Callers:
-        - ``frontend/src/pages/paint/PaintPage.tsx``
-    """
-    mask_dir = ds.mask_dir
-    subdir = (dir or "main").strip().strip("/")
-    try:
-        images = ds.work_dir(subdir).images()
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    result: list[PaintImageItem] = []
-    for img in images:
-        w, h = _canvas_size(img.abs)
-        result.append(
-            PaintImageItem(
-                path=img.rel,
-                stem=img.stem,
-                has_mask=has_mask(mask_dir, img.rel),
-                width=w,
-                height=h,
-                thumbnail_hash=ds.thumbnailer.hash_for(img.rel),
-            )
-        )
-    result.sort(key=lambda x: (1 if x.has_mask else 0))
-    return result
 
 
 @router.get("/image")
 def serve_original_image(ds: DatasetDep, path: str = Query(...)) -> Response:
     """提供原图 AVIF 预览(透明区域衬白底, 长边压缩到 _PAINT_PREVIEW_MAX).
 
-    原图尺寸由 ``/paint/images`` 列表携带, 前端据此按原分辨率绘制蒙版.
+    原图尺寸由 ``/images?view=paint`` 列表携带, 前端据此按原分辨率绘制蒙版.
 
     Args:
         ds (Dataset): 当前数据集, 由依赖注入提供.
@@ -157,7 +90,7 @@ def get_existing_mask(ds: DatasetDep, path: str = Query(...)) -> Response:
         raise HTTPException(404, "No mask saved")
     im = Image.open(mask_path)
     a = im.getchannel("L")
-    cw, ch = _canvas_size(src)
+    cw, ch = canvas_size(src)
     if a.size != (cw, ch):
         a = a.resize((cw, ch), Image.Resampling.LANCZOS)
     mask_img = Image.merge(

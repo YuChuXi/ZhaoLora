@@ -32,11 +32,11 @@ from services.analysis.wd14 import (
     Wd14Tag,
     Wd14TagGroups,
 )
-from services.core.atomic import atomic_write_text
 from services.core.http import http_session
 from services.core.jobs import JobProgress
-from services.dataset.workdir import CAPTIONS_JSON_FILE, WorkDir
-from services.models import CaptionImageItem, CaptionResult, CaptionRule, CaptionRuleGroup
+from services.dataset.captions import load_captions, write_captions
+from services.dataset.workdir import WorkDir
+from services.models import CaptionResult, CaptionRule, CaptionRuleGroup, ImageListItem
 from services.tagging.clean import make_tag_matcher, tag_key
 
 logger = logging.getLogger(__name__)
@@ -547,51 +547,6 @@ async def _stream_caption(
     return content
 
 
-def load_captions(directory: Path) -> dict[str, list[str]]:
-    """读取工作目录的 ``captions.json``.
-
-    Args:
-        directory (Path): 工作目录绝对路径.
-
-    Returns:
-        dict[str, list[str]]: 文件名的描述列表; 文件不存在时为空字典.
-
-    Callers:
-        - ``services/analysis/caption.py:run_caption``
-        - ``routes/caption.py:list_images``
-        - ``routes/caption.py:delete_many``
-    """
-    path = directory / CAPTIONS_JSON_FILE
-    if not path.is_file():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {str(name): [str(c) for c in captions] for name, captions in data.items()}
-
-
-def write_captions(directory: Path, data: dict[str, list[str]]) -> None:
-    """把完整的描述映射写入工作目录的 ``captions.json``.
-
-    键按文件名排序后整体原子写入, 使文件内容稳定且不会出现半截结果. 并行分发时
-    调用方须持有该目录的写入锁, 由内存映射整体写入, 避免并发读-改-写互相覆盖.
-
-    Args:
-        directory (Path): 工作目录绝对路径.
-        data (dict[str, list[str]]): 文件名 → 描述列表的完整映射.
-
-    Returns:
-        None
-
-    Callers:
-        - ``services/analysis/caption.py:run_caption``
-        - ``routes/caption.py:delete_many``
-    """
-    ordered = {key: data[key] for key in sorted(data)}
-    atomic_write_text(
-        directory / CAPTIONS_JSON_FILE,
-        json.dumps(ordered, ensure_ascii=False, indent=2) + "\n",
-    )
-
-
 def _log(progress: JobProgress, line: str) -> None:
     """追加一条进度日志并输出到服务端日志.
 
@@ -729,7 +684,7 @@ async def run_caption(
         if on_update:
             on_update()
 
-    results: list[CaptionImageItem] = []
+    results: list[ImageListItem] = []
     queue = deque(pending)
     rng = random.Random()
     url = f"{BASE_URL.rstrip('/')}/chat/completions"
@@ -823,7 +778,7 @@ async def run_caption(
                 for mode, caption in zip(modes, captions):
                     _log(progress, f"  {mode}: {caption}")
                 results.append(
-                    CaptionImageItem(
+                    ImageListItem(
                         path=rel,
                         stem=src.stem,
                         dir=src.parent.relative_to(root).as_posix(),
