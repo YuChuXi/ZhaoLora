@@ -4,10 +4,10 @@ import {
   datasetName,
   isRemote,
   SOURCES,
-  sortItems,
   type SourceCondition,
 } from '@/lib/api';
-import type { BatchParams, BatchSnapshot, LocalItem, Mode, Post } from '@/lib/types';
+import type { BatchParams, BatchSnapshot, ImageListItem, Mode, Post } from '@/lib/types';
+import { sortItems } from '@/lib/sort';
 import { scrollContainer } from '@/lib/scroll';
 import { useApp } from '@/app/AppContext';
 import {
@@ -115,7 +115,7 @@ export interface FilterActions {
   dismissError: () => void;
 }
 
-export function useFilterPage(dirList: string[]): { state: PageState; actions: FilterActions; localItems: LocalItem[]; keys: string[] } {
+export function useFilterPage(dirList: string[]): { state: PageState; actions: FilterActions; localItems: ImageListItem[]; keys: string[] } {
   const app = useApp();
   const [state, dispatch] = useReducer(reducer, initialState);
   const stateRef = useRef(state);
@@ -222,7 +222,7 @@ export function useFilterPage(dirList: string[]): { state: PageState; actions: F
     async (id: number) => {
       const current = stateRef.current;
       try {
-        const items = await api.listImages(current.dirs, current.showTrash);
+        const items = await api.listImages('filter', current.dirs, current.showTrash);
         if (id !== seq.current) return;
         apply({ type: 'localLoaded', items });
       } catch (error) {
@@ -295,7 +295,7 @@ export function useFilterPage(dirList: string[]): { state: PageState; actions: F
   }, []);
 
   const localItems = useMemo(
-    () => sortItems(state.local, state.sort, state.search?.scores),
+    () => sortItems(state.local, state.sort, { scores: state.search?.scores }),
     [state.local, state.sort, state.search],
   );
   const keys = useMemo(() => {

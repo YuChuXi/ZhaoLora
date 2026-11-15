@@ -8,7 +8,7 @@ import {
   type ConditionField,
   type SourceCondition,
 } from '@/lib/api';
-import type { BatchParams, BatchSnapshot, DownloadEntry, LocalItem, Post } from '@/lib/types';
+import type { BatchParams, BatchSnapshot, DownloadEntry, Post, SimilarItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
@@ -118,7 +118,7 @@ export function SimilarDialog({
         <div className="py-8 text-center text-xs text-muted-foreground">加载中…</div>
       ) : (
         <div className="grid grid-cols-3 gap-2">
-          {similar.items.map((item: LocalItem) => (
+          {similar.items.map((item: SimilarItem) => (
             <button
               key={item.path}
               type="button"

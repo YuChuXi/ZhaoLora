@@ -4,7 +4,7 @@ export interface DirOption {
   image_count: number;
 }
 
-export interface LocalItem {
+export interface ImageListItem {
   path: string;
   stem: string;
   suffix: string;
@@ -12,13 +12,30 @@ export interface LocalItem {
   width: number;
   height: number;
   thumbnail_hash: string;
+  dir: string;
+  siblings: string[];
   selected: boolean;
   trashed: boolean;
-  dir: string;
+  marked: boolean;
+  captions: string[];
+  posted_at: string;
   aesthetic: number | null;
   scores: Record<string, number>;
-  posted_at: string;
 }
+
+export interface SimilarItem {
+  path: string;
+  stem: string;
+  width: number;
+  height: number;
+  selected: boolean;
+  trashed: boolean;
+  thumbnail_hash: string;
+  distance: number;
+}
+
+/** 图片目录列表视图, 与后端 `/images` 的 `view` 参数对应. */
+export type ImageListView = 'filter' | 'crop' | 'paint' | 'caption';
 
 export interface Post {
   source: string;
@@ -105,16 +122,6 @@ export interface BatchParams {
   anima: boolean;
   meta: boolean;
   underscores: boolean;
-}
-
-export interface CaptionImage {
-  path: string;
-  stem: string;
-  width: number;
-  height: number;
-  thumbnail_hash: string;
-  dir: string;
-  captions: string[];
 }
 
 export interface CaptionRule {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo } from 'react';
 import { api, SOURCES, thumbUrl } from '@/lib/api';
 import { scrollContainer } from '@/lib/scroll';
-import type { DownloadEntry, LocalItem, Mode, Post, ScoreItem, SortKey } from '@/lib/types';
+import type { DownloadEntry, ImageListItem, Mode, Post, ScoreItem, SortKey } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { useStatus } from '@/components/ui/status';
 import { PageHint } from '@/components/ui/hint';
@@ -74,7 +74,7 @@ function cardLabel(post: Post, entry?: DownloadEntry): string {
  * 分值；其余排序显示该键的原始值。
  *
  * Args:
- *   item (LocalItem): 本地图片条目.
+ *   item (ImageListItem): 本地图片条目.
  *   sort (SortKey): 当前排序键.
  *   search (SearchState | null): 搜索排序的分值表.
  *   scoreItems (ScoreItem[]): 数据集评分项.
@@ -86,7 +86,7 @@ function cardLabel(post: Post, entry?: DownloadEntry): string {
  *   - `filter/FilterPage.tsx:FilterPage`
  */
 function sortBadge(
-  item: LocalItem,
+  item: ImageListItem,
   sort: SortKey,
   search: SearchState | null,
   scoreItems: ScoreItem[],
@@ -163,7 +163,7 @@ export function FilterPage() {
   const search = state.search;
   const viewItems = useMemo<ViewItem[]>(() => {
     if (state.mode === 'local') {
-      return localItems.map((item: LocalItem) => ({
+      return localItems.map((item: ImageListItem) => ({
         key: item.path,
         ratio: item.width > 0 && item.height > 0 ? item.height / item.width : 1,
         src: item.thumbnail_hash ? api.thumbHashUrl(item.thumbnail_hash) : api.localImageUrl(item.path),

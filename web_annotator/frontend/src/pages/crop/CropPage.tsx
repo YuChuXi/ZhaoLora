@@ -8,11 +8,21 @@ import {
 } from 'react';
 import { api, apiPath, request } from '@/lib/api';
 import { useApp } from '@/app/AppContext';
+import type { ImageListItem } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/controls';
 import { Toolbar, ToolbarDivider } from '@/components/ui/toolbar';
 import { useStatus } from '@/components/ui/status';
+import { ImageSortControls } from '@/components/ui/image-sort';
+import {
+  imageSortOptions,
+  imageSortPayload,
+  readImageSort,
+  sortImages,
+  type ImageSortConfig,
+} from '@/lib/sort';
+import { useScoreItems } from '@/lib/scoreItems';
 import { cn } from '@/lib/utils';
 
 interface MatchConfig {
@@ -21,14 +31,6 @@ interface MatchConfig {
   side_step: number;
   zooms: number[];
   max_output_pixels: number;
-}
-
-interface CropImageItem {
-  path: string;
-  stem: string;
-  width: number;
-  height: number;
-  thumbnail_hash: string;
 }
 
 interface CropPartRecord {
@@ -60,6 +62,8 @@ interface StoredCropSettings {
   part_defaults?: Record<string, CropDefault>;
   auto_parts?: Array<string | StoredAutoPart>;
   denied_parts?: string[];
+  sort?: string;
+  pending_first?: boolean;
 }
 
 interface Candidate {
@@ -839,8 +843,8 @@ export function CropPage() {
   const { notify, saveSettings } = app;
   const sourceDir = app.dirs[0] ?? 'main';
 
-  const [images, setImages] = useState<CropImageItem[]>([]);
-  const imagesRef = useRef<CropImageItem[]>([]);
+  const [images, setImages] = useState<ImageListItem[]>([]);
+  const imagesRef = useRef<ImageListItem[]>([]);
   const [index, setIndex] = useState(0);
   const indexRef = useRef(0);
   const [crops, setCrops] = useState<CropBox[]>([]);
@@ -868,6 +872,11 @@ export function CropPage() {
   const sizeRef = useRef({ w: 0, h: 0 });
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [filmstripOpen, setFilmstripOpen] = useState(false);
+  const [sort, setSort] = useState<ImageSortConfig>(() => readImageSort(app.settings.crop));
+  const sortRef = useRef(sort);
+  sortRef.current = sort;
+  const scoreItems = useScoreItems(notify);
+  const sortOptions = useMemo(() => imageSortOptions(scoreItems), [scoreItems]);
 
   const cfgRef = useRef<MatchConfig>(DEFAULT_MATCH);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
@@ -977,6 +986,7 @@ export function CropPage() {
    *   - `savePartDefaults`
    *   - `saveAutoParts`
    *   - `saveDeniedParts`
+   *   - `CropPage` 排序切换
    */
   const persistCrop = useCallback(
     (patch: Partial<StoredCropSettings>) => {
@@ -1827,7 +1837,7 @@ export function CropPage() {
    *
    * Args:
    *   idx (number): 图片索引。
-   *   list (CropImageItem[]): 可选图片清单，默认使用当前清单。
+   *   list (ImageListItem[]): 可选图片清单，默认使用当前清单。
    *
    * Returns:
    *   Promise<void>: 加载完成。
@@ -1839,7 +1849,7 @@ export function CropPage() {
    *   - `saveAndNext`
    */
   const loadIndex = useCallback(
-    async (idx: number, list?: CropImageItem[]) => {
+    async (idx: number, list?: ImageListItem[]) => {
       const items = list ?? imagesRef.current;
       if (!items.length) return;
       const next = Math.max(0, Math.min(items.length - 1, idx));
@@ -1883,9 +1893,8 @@ export function CropPage() {
    */
   const loadImages = useCallback(
     async (dir: string) => {
-      const list = await request<CropImageItem[]>(
-        `${apiPath('/crop/images')}?dir=${encodeURIComponent(dir)}`,
-      );
+      const raw = await api.listImages('crop', [dir]);
+      const list = sortImages(raw, sortRef.current, (item) => item.marked);
       imagesRef.current = list;
       setImages(list);
       indexRef.current = 0;
@@ -1894,6 +1903,36 @@ export function CropPage() {
       else notify('没有图片');
     },
     [loadIndex, notify],
+  );
+
+  /**
+   * 切换排序方式并保持当前图片.
+   *
+   * Args:
+   *   next (ImageSortConfig): 新的排序配置。
+   *
+   * Returns:
+   *   void: 无返回值。
+   *
+   * Callers:
+   *   - `CropPage` 工具栏排序控件.
+   */
+  const changeSort = useCallback(
+    (next: ImageSortConfig) => {
+      sortRef.current = next;
+      setSort(next);
+      persistCrop(imageSortPayload(next));
+      const path = imagesRef.current[indexRef.current]?.path ?? '';
+      const ordered = sortImages(imagesRef.current, next, (item) => item.marked);
+      imagesRef.current = ordered;
+      setImages(ordered);
+      const at = ordered.findIndex((item) => item.path === path);
+      if (at >= 0) {
+        indexRef.current = at;
+        setIndex(at);
+      }
+    },
+    [persistCrop],
   );
 
   /**
@@ -1993,6 +2032,11 @@ export function CropPage() {
         }),
       });
       notify(`已保存 ${result.count} 张`);
+      const marked = imagesRef.current.map((item) =>
+        item.path === meta.path ? { ...item, marked: true } : item,
+      );
+      imagesRef.current = marked;
+      setImages(marked);
       if (current + 1 < items.length) {
         await loadIndex(current + 1);
       } else if (!whole) {
@@ -2421,6 +2465,8 @@ export function CropPage() {
             />
           </label>
         ) : null}
+        <ToolbarDivider />
+        <ImageSortControls config={sort} options={sortOptions} onChange={changeSort} />
       </Toolbar>
 
       <div className="flex min-h-0 flex-1">

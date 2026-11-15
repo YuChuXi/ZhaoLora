@@ -2,17 +2,17 @@ import type {
   BatchParams,
   BatchSnapshot,
   CaptionDirsData,
-  CaptionImage,
   CaptionStartBody,
   DirOption,
   DownloadStatus,
-  LocalItem,
+  ImageListItem,
+  ImageListView,
   Mode,
   Post,
   ScoreItem,
   SearchResult,
   SearchScoreItem,
-  SortKey,
+  SimilarItem,
 } from './types';
 
 const dataset = decodeURIComponent(
@@ -394,9 +394,10 @@ export interface DownloadBody {
 
 export const api = {
   listDirs: () => request<{ dirs: DirOption[]; default: string }>(apiPath('/dirs')),
-  listImages: (dirs: string[], showTrash: boolean) => {
-    const params = new URLSearchParams({ dirs: dirs.join(','), show_trash: showTrash ? '1' : '0' });
-    return request<LocalItem[]>(`${apiPath('/images')}?${params.toString()}`);
+  listImages: (view: ImageListView, dirs: string[], showTrash = false) => {
+    const params = new URLSearchParams({ view, dirs: dirs.join(',') });
+    if (showTrash) params.set('show_trash', '1');
+    return request<ImageListItem[]>(`${apiPath('/images')}?${params.toString()}`);
   },
   toggle: (path: string) =>
     request<{ selected: boolean }>(apiPath('/toggle'), {
@@ -488,14 +489,9 @@ export const api = {
     request<unknown>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }),
   similar: (path: string, limit = 12) => {
     const params = new URLSearchParams({ path, limit: String(limit) });
-    return request<{ similar: LocalItem[] }>(`${apiPath('/images/similar')}?${params.toString()}`);
+    return request<{ similar: SimilarItem[] }>(`${apiPath('/images/similar')}?${params.toString()}`);
   },
   captionDirs: () => request<CaptionDirsData>(apiPath('/caption/dirs')),
-  captionList: (dirs: string[]) =>
-    request<{ items: CaptionImage[] }>(apiPath('/caption/list'), {
-      method: 'POST',
-      body: JSON.stringify({ dirs }),
-    }),
   captionStart: (body: CaptionStartBody) =>
     request<{ job_id: string }>(apiPath('/caption/start'), {
       method: 'POST',
@@ -556,59 +552,6 @@ export const api = {
     };
   },
 };
-
-export function sortItems(
-  items: LocalItem[],
-  key: SortKey,
-  scores?: Record<string, number>,
-): LocalItem[] {
-  const out = items.slice();
-  if (key === 'search' && scores) {
-    out.sort((a, b) => {
-      const sa = scores[a.path];
-      const sb = scores[b.path];
-      const va = typeof sa === 'number' ? sa : Number.NEGATIVE_INFINITY;
-      const vb = typeof sb === 'number' ? sb : Number.NEGATIVE_INFINITY;
-      if (vb !== va) return vb - va;
-      return a.stem.localeCompare(b.stem, 'en', { numeric: true });
-    });
-    return out;
-  }
-  if (key === 'posted') {
-    out.sort((a, b) => {
-      const ta = a.posted_at || '';
-      const tb = b.posted_at || '';
-      if (ta && tb && ta !== tb) return ta < tb ? 1 : -1;
-      if (ta !== tb) return ta ? -1 : 1;
-      return a.stem.localeCompare(b.stem, 'en', { numeric: true });
-    });
-  } else if (key === 'aesthetic') {
-    out.sort((a, b) => {
-      const da = typeof a.aesthetic === 'number' ? a.aesthetic : -1;
-      const db = typeof b.aesthetic === 'number' ? b.aesthetic : -1;
-      if (db !== da) return db - da;
-      return a.stem.localeCompare(b.stem, 'en');
-    });
-  } else if (key === 'pixels') {
-    out.sort((a, b) => {
-      const pa = a.width * a.height;
-      const pb = b.width * b.height;
-      if (pb !== pa) return pb - pa;
-      return a.stem.localeCompare(b.stem, 'en');
-    });
-  } else if (key.startsWith('score:')) {
-    const name = key.slice(6);
-    out.sort((a, b) => {
-      const da = typeof a.scores?.[name] === 'number' ? a.scores[name] : -1;
-      const db = typeof b.scores?.[name] === 'number' ? b.scores[name] : -1;
-      if (db !== da) return db - da;
-      return a.stem.localeCompare(b.stem, 'en', { numeric: true });
-    });
-  } else {
-    out.sort((a, b) => a.stem.localeCompare(b.stem, 'en', { numeric: true }));
-  }
-  return out;
-}
 
 export function statusLabel(status?: DownloadStatus): string {
   if (status === 'downloading') return '保存中…';

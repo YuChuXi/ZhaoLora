@@ -3,8 +3,8 @@ import { api } from '@/lib/api';
 import type {
   BatchSnapshot,
   CaptionDirsData,
-  CaptionImage,
   CaptionSettings,
+  ImageListItem,
 } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
@@ -66,7 +66,7 @@ function defaultSettings(data: CaptionDirsData | null, saved: unknown): CaptionS
 export function CaptionPage() {
   const app = useApp();
   const [data, setData] = useState<CaptionDirsData | null>(null);
-  const [items, setItems] = useState<CaptionImage[]>([]);
+  const [items, setItems] = useState<ImageListItem[]>([]);
   const [settings, setSettings] = useState<CaptionSettings>(defaultSettings(null, app.settings.caption));
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [filterMode, setFilterMode] = useState('exact');
@@ -74,7 +74,7 @@ export function CaptionPage() {
   const [filterQuery, setFilterQuery] = useState('');
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [cursor, setCursor] = useState<string | null>(null);
-  const [view, setView] = useState<CaptionImage | null>(null);
+  const [view, setView] = useState<ImageListItem | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<BatchSnapshot | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -85,8 +85,8 @@ export function CaptionPage() {
 
   const reload = useCallback(
     async (dirs: string[]) => {
-      const result = await api.captionList(dirs);
-      setItems(result.items ?? []);
+      const result = await api.listImages('caption', dirs);
+      setItems(result ?? []);
       setSelected({});
       setCursor(null);
     },

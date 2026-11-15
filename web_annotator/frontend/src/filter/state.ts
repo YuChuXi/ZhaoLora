@@ -2,10 +2,11 @@ import type {
   BatchSnapshot,
   DirOption,
   DownloadEntry,
-  LocalItem,
+  ImageListItem,
   Mode,
   Post,
   ScoreItem,
+  SimilarItem,
   SortKey,
 } from '@/lib/types';
 import type { SourceCondition } from '@/lib/api';
@@ -41,7 +42,7 @@ export interface RemoteState {
 
 export interface SimilarState {
   path: string;
-  items: LocalItem[];
+  items: SimilarItem[];
   loading: boolean;
 }
 
@@ -60,7 +61,7 @@ export interface PageState {
   columns: number;
   sort: SortKey;
   showTrash: boolean;
-  local: LocalItem[];
+  local: ImageListItem[];
   localLoaded: boolean;
   selected: Record<string, boolean>;
   cursor: string | null;
@@ -142,7 +143,7 @@ export type Action =
   | { type: 'setColumns'; columns: number }
   | { type: 'setSort'; sort: SortKey }
   | { type: 'setTrash'; showTrash: boolean }
-  | { type: 'localLoaded'; items: LocalItem[] }
+  | { type: 'localLoaded'; items: ImageListItem[] }
   | { type: 'field'; key: string; value: string }
   | { type: 'remoteStart'; reset: boolean }
   | { type: 'remoteLoaded'; posts: Post[]; page: number; hasMore: boolean; session: string; reset: boolean; up: boolean; stored: number }
@@ -170,7 +171,7 @@ export type Action =
   | { type: 'meta'; snapshot: BatchSnapshot | null }
   | { type: 'error'; error: string | null };
 
-function selectedFrom(items: LocalItem[], selected: Record<string, boolean>): Record<string, boolean> {
+function selectedFrom(items: ImageListItem[], selected: Record<string, boolean>): Record<string, boolean> {
   const next: Record<string, boolean> = {};
   for (const item of items) {
     if (selected[item.path] || item.selected) next[item.path] = true;
