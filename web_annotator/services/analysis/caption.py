@@ -171,15 +171,16 @@ FILTER_PRESETS: dict[str, tuple[str, str]] = {
     "拒绝话术": (
         "regex",
         (
-            r"(?i)\b(?:(?:i\s+)?(?:can(?:'|’)?t|cannot|won(?:'|’)?t|will\s+not)|"
-            r"(?:(?:i(?:'|’)?m|i\s+am)\s+)?(?:not\s+able|unable)\s+to|"
-            r"(?:(?:i(?:'|’)?m|i\s+am)\s+)?sorry|i\s+apologize|"
-            r"(?:i\s+must\s+)?refuse(?:\s+to)?|i\s+have\s+to\s+decline|"
-            r"as\s+an\s+ai\s+(?:language\s+model|assistant)|"
+            r"(?i)(?:\b(?:can['’]?t|cannot|won['’]?t|will\s+not|"
+            r"(?:not\s+able|unable)\s+to|refuse|have\s+to\s+decline|"
             r"against\s+my\s+(?:guidelines|policy)|not\s+something\s+i\s+can|"
-            r"out\s+of\s+my\s+scope|i\s+can\s+only\s+provide\s+general|"
-            r"please\s+understand\s+that|i(?:'|’)?d\s+recommend|ethical|"
-            r"safety\s+guidelines|policy\s+violation|illegal|unauthorized)\b"
+            r"out\s+of\s+my\s+scope)\b|"
+            r"(?:无法|不能|不可|不便|不予|拒绝)(?:为你|为您|向你|向您)?"
+            r"(?:提供|协助|帮助|回答|回复|满足|执行|生成|处理)|"
+            r"(?:不支持|不允许|不被允许)(?:此类|这类|该|此|这种)?"
+            r"(?:请求|操作|内容|行为)|"
+            r"(?:违反|违背|不符合)(?:相关|我的|我们的)?"
+            r"(?:安全(?:政策|规定|准则)|使用政策|社区准则))"
         ),
     ),
 }

@@ -8,4 +8,4 @@ caption_prefix = ""
 [[directory]]
 path = "/home/yuchuxi/Projects/Experiments/Dataset/ZhaoLora/datasets/Kemono/main"
 num_repeats = 1
-resolutions = [1024, 1536, 2048]
+resolutions = [512, 1024, 1536]
