@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { EChartsOption } from 'echarts';
 import { api } from '@/lib/api';
 import { NavBar, NavLink } from '@/components/Nav';
 import { Button } from '@/components/ui/button';
+import { Chart, type ChartClickEvent } from '@/components/ui/chart';
 import { Toast, useNotifier } from '@/components/ui/toast';
 import {
   findActiveStorageScan,
@@ -27,14 +29,6 @@ interface CategoryGroup {
   datasets: Array<{ name: string; size: number }>;
 }
 
-interface TreemapRect {
-  key: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
 interface TreemapItem {
   key: string;
   label: string;
@@ -52,25 +46,37 @@ interface ScanProgress {
 }
 
 const FIXED_COLORS: Record<string, string> = {
-  images: '#3b82f6',
-  mask: '#a855f7',
-  crops: '#06b6d4',
-  trash: '#ef4444',
-  thumbnails: '#f59e0b',
-  wd14: '#84cc16',
-  train_cache: '#ec4899',
-  crop_meta: '#14b8a6',
-  video: '#eab308',
-  video_cache: '#f97316',
-  meta: '#64748b',
-  root_files: '#60a5fa',
-  other: '#475569',
-  'root:packed': '#8b5cf6',
-  'root:logs': '#f43f5e',
-  'root:cache': '#22d3ee',
-  'root:root_files': '#64748b',
-  'root:other': '#475569',
+  images: '#5b7fa6',
+  mask: '#8a79a8',
+  crops: '#5e8f8c',
+  trash: '#a96f6f',
+  thumbnails: '#b08a5a',
+  wd14: '#7c9464',
+  train_cache: '#a8738f',
+  crop_meta: '#6f8c88',
+  video: '#b39a5c',
+  video_cache: '#a27b5c',
+  meta: '#7a828c',
+  root_files: '#6c7f94',
+  other: '#5d6672',
+  'root:packed': '#7a6fa0',
+  'root:logs': '#96686e',
+  'root:cache': '#5e8c99',
+  'root:root_files': '#6c7f94',
+  'root:other': '#5d6672',
 };
+
+/** 数据集矩形树图的低饱和顺序色阶，按容量降序取色. */
+const DATASET_RAMP = [
+  '#4e6b8a',
+  '#557490',
+  '#5b7d96',
+  '#62879b',
+  '#6b91a0',
+  '#7499a2',
+  '#7d9e9b',
+  '#87a394',
+];
 
 /** 表格列宽：名称、条形、容量、第四列（文件数或占比）统一对齐. */
 const NAME_COL = 'w-[12rem]';
@@ -194,122 +200,6 @@ function ShareBar({
 }
 
 /**
- * 环形图：按类别弧长展示全局构成，中心标注总占用.
- *
- * Args:
- *   segments (Segment[]): 各段构成，按顺序绘制。
- *   total (number): 总字节数。
- *
- * Returns:
- *   JSX.Element: 环形图节点。
- *
- * Callers:
- *   - `pages/storage/StoragePage.tsx` 全局构成区。
- */
-function Donut({ segments, total }: { segments: Segment[]; total: number }) {
-  const radius = 62;
-  const thickness = 20;
-  const circumference = 2 * Math.PI * radius;
-  let offset = 0;
-  return (
-    <svg viewBox="0 0 180 180" className="h-[180px] w-[180px] shrink-0 text-foreground">
-      <circle cx="90" cy="90" r={radius} fill="none" stroke="#0a1a30" strokeWidth={thickness} />
-      {segments
-        .filter((segment) => segment.size > 0)
-        .map((segment) => {
-          const length = total > 0 ? (segment.size / total) * circumference : 0;
-          const dash = Math.max(length - 1, 0);
-          const arc = (
-            <circle
-              key={segment.key}
-              cx="90"
-              cy="90"
-              r={radius}
-              fill="none"
-              stroke={segment.color}
-              strokeWidth={thickness}
-              strokeDasharray={`${dash} ${circumference - dash}`}
-              strokeDashoffset={-offset}
-              transform="rotate(-90 90 90)"
-            >
-              <title>{`${segment.label} · ${formatSize(segment.size)}`}</title>
-            </circle>
-          );
-          offset += length;
-          return arc;
-        })}
-      <text
-        x="90"
-        y="86"
-        textAnchor="middle"
-        className="fill-current"
-        fontSize="15"
-        fontWeight="600"
-      >
-        {formatSize(total)}
-      </text>
-      <text x="90" y="104" textAnchor="middle" className="fill-current opacity-60" fontSize="10">
-        总占用
-      </text>
-    </svg>
-  );
-}
-
-/**
- * 二叉树切分的矩形树图：面积表示容量，兼顾横纵比.
- *
- * Args:
- *   items (Array<{ key: string; size: number }>): 待布局项，需按容量降序。
- *   x (number): 区域左上角横坐标。
- *   y (number): 区域左上角纵坐标。
- *   w (number): 区域宽度。
- *   h (number): 区域高度。
- *
- * Returns:
- *   TreemapRect[]: 每项的百分比矩形。
- *
- * Callers:
- *   - `pages/storage/StoragePage.tsx:Treemap`
- */
-function treemapRects(
-  items: Array<{ key: string; size: number }>,
-  x = 0,
-  y = 0,
-  w = 100,
-  h = 100,
-): TreemapRect[] {
-  const visible = items.filter((item) => item.size > 0);
-  if (!visible.length) return [];
-  if (visible.length === 1) {
-    return [{ key: visible[0].key, x, y, w, h }];
-  }
-  const total = visible.reduce((sum, item) => sum + item.size, 0);
-  let accumulated = 0;
-  let split = 0;
-  for (let i = 0; i < visible.length - 1; i += 1) {
-    accumulated += visible[i].size;
-    split = i;
-    if (accumulated >= total / 2) break;
-  }
-  const first = visible.slice(0, split + 1);
-  const second = visible.slice(split + 1);
-  const firstTotal = first.reduce((sum, item) => sum + item.size, 0);
-  const ratio = firstTotal / total;
-  if (w >= h) {
-    const firstWidth = w * ratio;
-    return [
-      ...treemapRects(first, x, y, firstWidth, h),
-      ...treemapRects(second, x + firstWidth, y, w - firstWidth, h),
-    ];
-  }
-  const firstHeight = h * ratio;
-  return [
-    ...treemapRects(first, x, y, w, firstHeight),
-    ...treemapRects(second, x, y + firstHeight, w, h - firstHeight),
-  ];
-}
-
-/**
  * 合并小块，避免矩形树图出现大量无法辨认的碎片.
  *
  * Args:
@@ -342,85 +232,12 @@ function aggregateTreemap(
       key: 'rest',
       label: `其余 ${rest.length} 项`,
       size: restSize,
-      color: '#475569',
+      color: '#4a5563',
       rowId: '',
       expandKey: '',
       aggregate: true,
     },
   ].sort((a, b) => b.size - a.size);
-}
-
-/**
- * 矩形树图：块面积表示容量，点击定位到明细行.
- *
- * Args:
- *   items (TreemapItem[]): 待展示项，需按容量降序。
- *   total (number): 全部项合计，用于占比提示。
- *   activeKey (string | null): 当前展开项对应的键。
- *   onSelect (function): 点击回调。
- *
- * Returns:
- *   JSX.Element: 矩形树图节点。
- *
- * Callers:
- *   - `pages/storage/StoragePage.tsx` 分布区。
- */
-function Treemap({
-  items,
-  total,
-  activeKey,
-  onSelect,
-}: {
-  items: TreemapItem[];
-  total: number;
-  activeKey: string | null;
-  onSelect: (item: TreemapItem) => void;
-}) {
-  const rects = treemapRects(items.map((item) => ({ key: item.key, size: item.size })));
-  const byKey = new Map(items.map((item) => [item.key, item]));
-  return (
-    <div className="relative h-[260px] w-full overflow-hidden rounded-md border border-border bg-[#0a1a30]">
-      {rects.map((rect) => {
-        const item = byKey.get(rect.key);
-        if (!item) return null;
-        const active = activeKey === item.expandKey;
-        return (
-          <button
-            key={rect.key}
-            disabled={item.aggregate}
-            className={`absolute overflow-hidden p-1 text-left ${
-              item.aggregate ? 'cursor-default' : ''
-            } ${
-              active
-                ? '-outline-offset-1 outline outline-1 outline-white'
-                : 'hover:-outline-offset-1 hover:outline hover:outline-1 hover:outline-white/40'
-            }`}
-            style={{
-              left: `${rect.x}%`,
-              top: `${rect.y}%`,
-              width: `${rect.w}%`,
-              height: `${rect.h}%`,
-              backgroundColor: item.color,
-            }}
-            title={`${item.label} · ${formatSize(item.size)} · ${share(item.size, total)}`}
-            onClick={() => onSelect(item)}
-          >
-            <span className="absolute inset-0 bg-[#0a1a30]/35" />
-            <span className="relative flex h-full flex-col gap-0.5">
-              {rect.w > 5 && rect.h > 9 ? (
-                <span className="truncate text-[11px] font-medium text-white">{item.label}</span>
-              ) : null}
-              {rect.w > 9 && rect.h > 16 ? (
-                <span className="truncate text-[10px] text-white/75">
-                  {formatSize(item.size)} · {share(item.size, total)}
-                </span>
-              ) : null}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
 }
 
 /**
@@ -727,23 +544,20 @@ export function StoragePage() {
       .slice(7)
       .reduce((sum, segment) => sum + segment.size, 0);
     return restSize > 0
-      ? [...head, { key: 'rest', label: '其余类别', size: restSize, color: '#334155' }]
+      ? [...head, { key: 'rest', label: '其余类别', size: restSize, color: '#4a5563' }]
       : head;
   }, [composition]);
   const treemapItems = useMemo<TreemapItem[]>(() => {
     if (!report) return [];
     if (mode === 'dataset') {
-      return report.datasets.map((dataset, index) => {
-        const dominant = [...dataset.categories].sort((a, b) => b.size - a.size)[0];
-        return {
-          key: dataset.name,
-          label: dataset.name,
-          size: dataset.total,
-          color: colorFor(dominant?.key ?? 'other'),
-          rowId: `storage-row-dataset-${index}`,
-          expandKey: `dataset:${dataset.name}`,
-        };
-      });
+      return report.datasets.map((dataset, index) => ({
+        key: dataset.name,
+        label: dataset.name,
+        size: dataset.total,
+        color: DATASET_RAMP[index % DATASET_RAMP.length],
+        rowId: `storage-row-dataset-${index}`,
+        expandKey: `dataset:${dataset.name}`,
+      }));
     }
     return categoryGroups.map((group, index) => ({
       key: group.key,
@@ -768,6 +582,122 @@ export function StoragePage() {
         ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
   }, []);
+
+  const donutOption = useMemo<EChartsOption>(() => {
+    if (!report) return {};
+    return {
+      backgroundColor: 'transparent',
+      textStyle: { fontFamily: 'inherit' },
+      tooltip: {
+        trigger: 'item',
+        backgroundColor: 'rgba(15,23,41,0.96)',
+        borderColor: '#2a3b52',
+        textStyle: { color: '#d8e2ec', fontSize: 11 },
+        formatter: (params: unknown) => {
+          const p = params as { name?: string; value?: number; percent?: number };
+          return `${p.name ?? ''}<br/>${formatSize(Number(p.value) || 0)} · ${p.percent ?? 0}%`;
+        },
+      },
+      title: [
+        {
+          text: formatSize(report.total),
+          left: 'center',
+          top: '40%',
+          textAlign: 'center',
+          textStyle: { color: '#e6edf5', fontSize: 18, fontWeight: 600 },
+        },
+        {
+          text: '总占用',
+          left: 'center',
+          top: '50%',
+          textAlign: 'center',
+          textStyle: { color: '#8b98a8', fontSize: 11, fontWeight: 400 },
+        },
+      ],
+      series: [
+        {
+          type: 'pie',
+          radius: ['46%', '68%'],
+          center: ['50%', '50%'],
+          avoidLabelOverlap: true,
+          minAngle: 3,
+          itemStyle: { borderColor: '#0f1729', borderWidth: 2 },
+          label: {
+            show: true,
+            color: '#b9c6d4',
+            fontSize: 11,
+            lineHeight: 14,
+            formatter: '{b}\n{d}%',
+          },
+          labelLine: { length: 6, length2: 10, lineStyle: { color: '#3a4a60' } },
+          data: donutSegments.map((segment) => ({
+            name: segment.label,
+            value: segment.size,
+            itemStyle: { color: segment.color },
+          })),
+        },
+      ],
+    };
+  }, [report, donutSegments]);
+
+  const treemapOption = useMemo<EChartsOption>(() => {
+    return {
+      backgroundColor: 'transparent',
+      textStyle: { fontFamily: 'inherit' },
+      tooltip: {
+        backgroundColor: 'rgba(15,23,41,0.96)',
+        borderColor: '#2a3b52',
+        textStyle: { color: '#d8e2ec', fontSize: 11 },
+        formatter: (params: unknown) => {
+          const p = params as { name?: string; value?: number };
+          const size = Number(p.value) || 0;
+          return `${p.name ?? ''}<br/>${formatSize(size)} · ${share(size, report?.total ?? 0)}`;
+        },
+      },
+      series: [
+        {
+          type: 'treemap',
+          left: 0,
+          right: 0,
+          top: 0,
+          bottom: 0,
+          roam: false,
+          nodeClick: false,
+          breadcrumb: { show: false },
+          itemStyle: { borderColor: '#0f1729', borderWidth: 2, gapWidth: 2 },
+          emphasis: { itemStyle: { borderColor: '#dbe6f2', borderWidth: 2 } },
+          label: {
+            show: true,
+            position: 'insideTopLeft',
+            distance: 4,
+            color: '#eef3f8',
+            fontSize: 11,
+            lineHeight: 15,
+            overflow: 'truncate',
+            formatter: (params: unknown) => {
+              const p = params as { name?: string; value?: number };
+              return `${p.name ?? ''}\n${formatSize(Number(p.value) || 0)}`;
+            },
+          },
+          upperLabel: { show: false },
+          data: treemapVisible.map((item) => ({
+            name: item.label,
+            value: item.size,
+            itemStyle: { color: item.color },
+          })),
+        },
+      ],
+    };
+  }, [report, treemapVisible]);
+
+  const onTreemapClick = useCallback(
+    (event: ChartClickEvent) => {
+      if (!event.name) return;
+      const item = treemapVisible.find((entry) => entry.label === event.name);
+      if (item) selectTreemapItem(item);
+    },
+    [treemapVisible, selectTreemapItem],
+  );
   const reclaimable = useMemo(() => {
     if (!report) return 0;
     const datasetTotal = report.datasets.reduce((sum, dataset) => sum + reclaimableOf(dataset), 0);
@@ -845,8 +775,8 @@ export function StoragePage() {
                     环形图取容量前 7 类，其余合并；右侧列出全部类别
                   </span>
                 </div>
-                <div className="grid items-center gap-4 rounded-md border border-border bg-[#0f1729] p-3 lg:grid-cols-[180px_1fr]">
-                  <Donut segments={donutSegments} total={report.total} />
+                <div className="grid items-center gap-4 rounded-md border border-border bg-[#0f1729] p-3 lg:grid-cols-[340px_1fr]">
+                  <Chart option={donutOption} height={280} className="w-full" />
                   <div className="grid grid-cols-1 gap-x-8 sm:grid-cols-2">
                     {composition.map((segment) => (
                       <CompositionRow key={segment.key} segment={segment} total={report.total} />
@@ -884,12 +814,14 @@ export function StoragePage() {
                     </Button>
                   </div>
                 </div>
-                <Treemap
-                  items={treemapVisible}
-                  total={report.total}
-                  activeKey={expanded}
-                  onSelect={selectTreemapItem}
-                />
+                <div className="rounded-md border border-border bg-[#0f1729] p-1">
+                  <Chart
+                    option={treemapOption}
+                    height={320}
+                    className="w-full"
+                    onClick={onTreemapClick}
+                  />
+                </div>
               </section>
 
               <section>

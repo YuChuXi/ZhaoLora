@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react';
+import { lazy, Suspense, type ComponentType } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import { AppShell } from './app/AppShell';
@@ -10,10 +10,14 @@ import { IndexPage } from './pages/index/IndexPage';
 import { PaintPage } from './pages/paint/PaintPage';
 import { ReadyPage } from './pages/ready/ReadyPage';
 import { ScoringPage } from './pages/scoring/ScoringPage';
-import { StoragePage } from './pages/storage/StoragePage';
 import { TagCheckPage } from './pages/tag-check/TagCheckPage';
 import { TagsPage } from './pages/tags/TagsPage';
 import { VideoExtractPage } from './pages/video-extract/VideoExtractPage';
+
+/** 存储页依赖 ECharts，按需加载，避免拖慢其他页面首屏. */
+const StoragePage = lazy(() =>
+  import('./pages/storage/StoragePage').then((module) => ({ default: module.StoragePage })),
+);
 
 const PAGES: Record<string, ComponentType> = {
   filter: FilterPage,
@@ -57,7 +61,9 @@ if (!isHome && !isStorage) {
 
 createRoot(host).render(
   isStorage ? (
-    <StoragePage />
+    <Suspense fallback={<div className="p-6 text-sm text-muted-foreground">加载中…</div>}>
+      <StoragePage />
+    </Suspense>
   ) : isHome ? (
     <IndexPage />
   ) : (
