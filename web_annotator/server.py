@@ -47,6 +47,7 @@ from routes.meta import datasets_router, jobs_router
 from routes.ready import router as ready_router
 from routes.settings import router as settings_router
 from routes.settings import global_router as global_settings_router
+from routes.storage import router as storage_router
 from routes.tag_stats import router as tag_stats_router
 from routes.tagging import router as tagging_router
 from routes.tasks import router as tasks_router
@@ -57,7 +58,7 @@ from services.core.http import close_http_session
 from services.core.jobs import JobManager
 from services.core.logging import setup_logging
 from services.dataset.runtime import DatasetRegistry
-from services.dataset.workdir import LOG_DIRNAME
+from services.dataset.workdir import LOG_DIRNAME, TASK_CACHE_DIRNAME
 from services.online_sources.framework.thumb_cache import ThumbCache
 from services.state.tasks import TaskStore
 
@@ -117,7 +118,7 @@ async def lifespan(app: FastAPI):
         thumbnail_size=thumbnail_size,
         job_manager=jobs,
     )
-    cache_root = data_dir / ".cache"
+    cache_root = data_dir / TASK_CACHE_DIRNAME
     thumb_cache = ThumbCache(
         Database.open(cache_root / "thumb_index.db"),
         cache_root / "thumb_files",
@@ -418,6 +419,7 @@ app.include_router(archived_router)
 app.include_router(datasets_router)
 app.include_router(jobs_router)
 app.include_router(docs_router)
+app.include_router(storage_router)
 
 
 @app.get("/")
@@ -430,6 +432,21 @@ def index_page() -> HTMLResponse:
     Callers:
         - ``frontend/src/components/Nav.tsx:Nav`` (业务页"首页"标签链接)
         - ``frontend/src/main.tsx`` (首页挂载)
+    """
+    return _read_shell()
+
+
+@app.get("/storage")
+def storage_page() -> HTMLResponse:
+    """全局存储管理页.
+
+    Returns:
+        HTMLResponse: 单页应用挂载页; 页面标题由前端按路由设置.
+
+    Callers:
+        - ``frontend/src/components/Nav.tsx:Nav`` (存储入口)
+        - ``frontend/src/pages/index/IndexPage.tsx`` (首页存储入口)
+        - ``frontend/src/main.tsx`` (存储页挂载)
     """
     return _read_shell()
 

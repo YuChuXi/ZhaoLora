@@ -100,6 +100,12 @@ from services.models.jobs import (
     JobSnapshot,
     JobCancelResponse,
 )
+from services.models.storage import (
+    StorageItem,
+    StorageCategory,
+    DatasetStorage,
+    StorageReport,
+)
 from services.models.crop import (
     CropImageState,
     CropMatchConfig,
@@ -223,6 +229,10 @@ __all__ = [
     'JobResult',
     'JobSnapshot',
     'JobCancelResponse',
+    'StorageItem',
+    'StorageCategory',
+    'DatasetStorage',
+    'StorageReport',
     'CropMatchConfig',
     'CropImageState',
     'CropPartRecord',

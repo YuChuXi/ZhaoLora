@@ -22,8 +22,6 @@ from services.models import VideoInfo
 
 logger = logging.getLogger(__name__)
 
-# 封面缓存目录名(数据集根下)
-COVER_DIRNAME = ".video_covers"
 # 封面长边像素
 COVER_MAX_SIDE = 480
 # 封面 JPEG 编码质量(0-100)

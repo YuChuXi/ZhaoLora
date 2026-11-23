@@ -72,6 +72,11 @@ export interface RemoteBarField {
   className?: string;
 }
 
+/** 长任务 SSE 事件; 结果形态由订阅方按任务类型指定. */
+export interface JobEvent<T = BatchSnapshot['result']> extends Omit<BatchSnapshot, 'result'> {
+  result?: T;
+}
+
 /** 工具栏布局: 本地操作集或在线来源的检索集. */
 export type SourceLayout = 'local' | 'search';
 
@@ -521,7 +526,7 @@ export const api = {
   localImageUrl: (path: string) => `${apiPath('/image')}?path=${encodeURIComponent(path)}`,
   thumbHashUrl: (hash: string) =>
     `/d/${encodeURIComponent(dataset)}/thumb/${encodeURIComponent(hash)}.avif`,
-  watchJob: (jobId: string, onEvent: (snap: BatchSnapshot) => void) => {
+  watchJob: <T = BatchSnapshot['result']>(jobId: string, onEvent: (snap: JobEvent<T>) => void) => {
     let closed = false;
     let retry = 0;
     let source: EventSource | null = null;
@@ -530,7 +535,7 @@ export const api = {
       source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
       source.onmessage = (event) => {
         retry = 0;
-        const snap = JSON.parse(event.data) as BatchSnapshot;
+        const snap = JSON.parse(event.data) as JobEvent<T>;
         onEvent(snap);
         if (snap.status === 'done' || snap.status === 'error' || snap.status === 'cancelled') {
           closed = true;

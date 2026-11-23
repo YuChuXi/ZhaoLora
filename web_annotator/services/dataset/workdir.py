@@ -34,6 +34,7 @@ IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"})
 # 的一级目录名, 不得与之冲突
 PACKED_DIR = "__packed__"   # 归档压缩包与预览(services/state/archiver)
 LOG_DIRNAME = "__log__"     # 运行日志(server)
+TASK_CACHE_DIRNAME = ".cache"  # 在线图源缩略图缓存(server 装配)
 TASK_ROOT_RESERVED = frozenset({PACKED_DIR, LOG_DIRNAME})
 
 # 每图裁剪输出记录目录名(datasets/xxx/.crops/{stem}.json, routes/crop.py 读写)
@@ -50,6 +51,15 @@ TRASH_DIRNAME = ".trash"
 # 缩略图缓存目录名(数据集根下, services/core/thumbnailer.py 读写)
 THUMBS_DIRNAME = ".thumbnails"
 
+# 视频目录名(数据集根下, 可为指向外部存储的符号链接)
+VIDEO_DIRNAME = "video"
+
+# 位流帧类型分析缓存目录名(数据集根下, services/core/video_frame.py 读写)
+VIDEO_CACHE_DIRNAME = ".video_cache"
+
+# 视频封面缓存目录名(数据集根下, services/core/video_scanner.py 读写)
+VIDEO_COVER_DIRNAME = ".video_covers"
+
 # 数据集根(datasets/xxx)内部的保留目录名: 不会被当成工作子目录或部位输出目录
 RESERVED_DIR_NAMES = frozenset({
     "main",
@@ -61,6 +71,8 @@ RESERVED_DIR_NAMES = frozenset({
     WD14_META_DIRNAME,
     TRASH_DIRNAME,
     THUMBS_DIRNAME,
+    VIDEO_CACHE_DIRNAME,
+    VIDEO_COVER_DIRNAME,
 })
 
 # 目录级自然语言描述文件名(datasets/xxx/{子目录}/captions.json); 键为图片文件名,
@@ -71,9 +83,6 @@ CAPTIONS_JSON_FILE = "captions.json"
 # 文件名(datasets/.annotator_settings.json); 各业务页的输入参数按页面/组件名
 # 分键持久化, 由 routes/settings.py 读写
 SETTINGS_FILENAME = ".annotator_settings.json"
-
-# 视频目录名(数据集根下, 可为指向外部存储的符号链接)
-VIDEO_DIRNAME = "video"
 
 # 保留目录中不含可浏览图片的(蒙版/报告/缓存/回收站); 派生自 RESERVED_DIR_NAMES
 NON_BROWSABLE_DIRS = RESERVED_DIR_NAMES - {"main", "crops"}

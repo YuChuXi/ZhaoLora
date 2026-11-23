@@ -240,6 +240,7 @@ export function IndexPage() {
         >
           首页
         </NavLink>
+        <NavLink href="/storage">存储</NavLink>
       </NavBar>
 
       <div className="home-shell">

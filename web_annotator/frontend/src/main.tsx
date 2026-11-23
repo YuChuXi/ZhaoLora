@@ -10,6 +10,7 @@ import { IndexPage } from './pages/index/IndexPage';
 import { PaintPage } from './pages/paint/PaintPage';
 import { ReadyPage } from './pages/ready/ReadyPage';
 import { ScoringPage } from './pages/scoring/ScoringPage';
+import { StoragePage } from './pages/storage/StoragePage';
 import { TagCheckPage } from './pages/tag-check/TagCheckPage';
 import { TagsPage } from './pages/tags/TagsPage';
 import { VideoExtractPage } from './pages/video-extract/VideoExtractPage';
@@ -46,11 +47,20 @@ if (!host) throw new Error('缺少挂载节点 #root');
 const path = window.location.pathname;
 const parts = path.split('/').filter(Boolean);
 const isHome = parts.length === 0;
+const isStorage = parts[0] === 'storage';
 const datasetPage = parts[0] === 'd' ? (parts[2] || 'filter') : 'filter';
 const Page = PAGES[datasetPage];
 
-if (!isHome) document.title = `${TITLES[datasetPage] ?? '标注'} · ${decodeURIComponent(parts[1] ?? '')}`;
+if (!isHome && !isStorage) {
+  document.title = `${TITLES[datasetPage] ?? '标注'} · ${decodeURIComponent(parts[1] ?? '')}`;
+}
 
 createRoot(host).render(
-  isHome ? <IndexPage /> : <AppShell>{Page ? <Page /> : null}</AppShell>,
+  isStorage ? (
+    <StoragePage />
+  ) : isHome ? (
+    <IndexPage />
+  ) : (
+    <AppShell>{Page ? <Page /> : null}</AppShell>
+  ),
 );

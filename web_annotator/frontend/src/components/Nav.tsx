@@ -210,7 +210,7 @@ function DirectoryPicker({
 }
 
 /**
- * 数据集页的完整顶栏：首页入口、功能标签与目录选择器。
+ * 数据集页的完整顶栏：首页入口、功能标签、全局存储入口与目录选择器。
  *
  * Args:
  *   dataset (string): 当前任务名。
@@ -256,6 +256,7 @@ export function Nav({
           {tab.label}
         </NavLink>
       ))}
+      <NavLink href="/storage">存储</NavLink>
       <div className="ml-auto flex items-center">
         {showDirs ? (
           <DirectoryPicker

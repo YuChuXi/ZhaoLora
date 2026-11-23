@@ -100,7 +100,10 @@ export interface BatchSnapshot {
   job_id?: string;
   status?: string;
   done?: number;
+  total?: number;
   limit?: number;
+  phase?: string;
+  current?: string;
   message?: string;
   pct?: number;
   log?: string[];

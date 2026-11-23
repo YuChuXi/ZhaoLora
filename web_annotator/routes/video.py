@@ -20,7 +20,6 @@ from services.core.video_frame import (
     VideoFrameStore,
 )
 from services.core.video_scanner import (
-    COVER_DIRNAME,
     VideoScanError,
     cover_hash,
     ensure_cover,
@@ -28,7 +27,7 @@ from services.core.video_scanner import (
     scan_videos,
 )
 from services.dataset.runtime import Dataset
-from services.dataset.workdir import VIDEO_DIRNAME
+from services.dataset.workdir import VIDEO_COVER_DIRNAME, VIDEO_DIRNAME
 from services.models import (
     FrameSaveBody,
     FrameSaveResponse,
@@ -81,7 +80,7 @@ def _stores(ds: Dataset):
     """
     root = ds.root
     main_dir = ds.work_dir("main").path
-    return VideoFrameStore(root, main_dir), root / COVER_DIRNAME
+    return VideoFrameStore(root, main_dir), root / VIDEO_COVER_DIRNAME
 
 
 @router.get("/videos")
@@ -121,7 +120,7 @@ async def video_cover(
     """
     root = ds.root
     video_path = resolve_path(ds, path)
-    cover_dir = root / COVER_DIRNAME
+    cover_dir = root / VIDEO_COVER_DIRNAME
     try:
         cover = await asyncio.to_thread(ensure_cover, video_path, cover_dir, path)
     except VideoScanError as e:

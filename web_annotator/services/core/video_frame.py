@@ -28,11 +28,9 @@ from av.video.frame import PictureType
 
 from services.core.atomic import atomic_write_bytes, atomic_write_text
 from services.core.video_scanner import cover_hash
-from services.dataset.workdir import resolve_under
+from services.dataset.workdir import VIDEO_CACHE_DIRNAME, resolve_under
 from services.models.video import BitstreamTypes
 
-# 位流缓存目录名(数据集根下)
-CACHE_DIRNAME = ".video_cache"
 # 保存帧文件名模板
 FRAME_NAME_TPL = "{stem}_frame_{idx:06d}.png"
 # 包大小量化档位: 字节 / 1024 = KB
@@ -112,7 +110,7 @@ class VideoFrameStore:
         """
         self.data_dir = data_dir
         self.out_dir = out_dir
-        self._cache_root = data_dir / CACHE_DIRNAME
+        self._cache_root = data_dir / VIDEO_CACHE_DIRNAME
         # 流帧号几何缓存: (路径, mtime, size) -> _StreamLayout, 避免每次请求重扫首包
         self._layouts: dict[tuple, _StreamLayout] = {}
 
