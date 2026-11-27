@@ -38,8 +38,6 @@
 | `prepare_metadata.py` | 由「图片 + 同名 txt」生成 ImageFolder 使用的 `metadata.jsonl`，支持子目录与重复次数配置 |
 | `separate_alpha.py` | 将图片 alpha 通道分离为独立灰度 PNG，原图原位转为 RGB |
 | `fix_images_jpg_to_png_and_png_alpha.py` | 目录内 JPEG 转 PNG，并为 PNG 补全 alpha 通道 |
-| `batch_realcugan_restore_original_size.py` | 批量 Real-CUGAN 超分后缩放回原尺寸，可按蒙版处理透明区域 |
-| `visualize_sr_degradation.py` | 可视化反复超分再缩放造成的退化 |
 | `analyze_video_frame_quality.py` | 逐帧分析视频质量趋势，输出 CSV 与曲线图 |
 | `compute_jpeg_blockiness_hist.py` | 统计数据集 JPEG 块效应分数分布 |
 | `compute_jpeg_reencode_mse_distribution.py` | 统计数据集 JPEG 重编码 MSE 分布 |
@@ -57,7 +55,7 @@
 │   └── docs/                      # 功能与目录约定文档
 ├── configs/                       # diffusion-pipe 训练与评测配置
 ├── diffusion-pipe/                # git 子模块：训练框架（GPL-3.0）
-├── Real-CUGAN/                    # 超分模型代码（MIT）
+├── ai-toolkit/                    # git 子模块：LoRA 训练工具包（MIT）
 ├── patches/                       # ComfyUI 与 diffusion-pipe 补丁
 ├── train_*.py                     # SDXL LoRA 训练脚本
 ├── prepare_metadata.py            # 数据集元数据生成
@@ -228,11 +226,11 @@ deepspeed --num_gpus=1 train.py --deepspeed --config ../configs/chawenjian/train
 | 组件 | 位置 | 许可证 |
 | --- | --- | --- |
 | diffusion-pipe | `diffusion-pipe/`（git 子模块） | GPL-3.0 |
+| ai-toolkit | `ai-toolkit/`（git 子模块） | MIT |
 | ComfyUI | `diffusion-pipe/submodules/ComfyUI/` | GPL-3.0 |
 | Cosmos | `diffusion-pipe/submodules/Cosmos/` | Apache-2.0 |
 | HiDream | `diffusion-pipe/submodules/HiDream/` | MIT |
 | HunyuanVideo / HunyuanImage-2.1 | `diffusion-pipe/submodules/` | Tencent Hunyuan Community License |
-| Real-CUGAN | `Real-CUGAN/` | MIT |
 | diffusers SDXL 训练示例 | `train_text_to_image_lora_sdxl.py`、`train_dreambooth_lora_sdxl.py` | Apache-2.0 |
 | ComfyUI / diffusion-pipe 补丁 | `patches/` | GPL-3.0 |
 | gallery-dl | Python 依赖 | GPL-2.0-only |

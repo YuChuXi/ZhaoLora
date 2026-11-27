@@ -1,3 +1,6 @@
 [submodule "diffusion-pipe"]
 	path = diffusion-pipe
 	url = https://github.com/tdrussell/diffusion-pipe.git
+[submodule "ai-toolkit"]
+	path = ai-toolkit
+	url = https://github.com/ostris/ai-toolkit.git
