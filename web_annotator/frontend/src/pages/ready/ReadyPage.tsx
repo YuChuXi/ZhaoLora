@@ -128,6 +128,12 @@ const FORMATS: FormatOption[] = [
     label: 'diffusion-pipe(moss)',
     title: 'diffusion-pipe(moss) 训练配置, 文件集合取自 assets/configs/diffusion-pipe/moss/',
   },
+  {
+    format: 'ai-toolkit',
+    variant: 'minimax-h3-image',
+    label: 'ai-toolkit(minimax-h3-image)',
+    title: 'ai-toolkit(MiniMax-H3-Image) 训练配置, 文件集合取自 assets/configs/ai-toolkit/minimax-h3-image/',
+  },
 ];
 
 /** 训练模式选项。 */

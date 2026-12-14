@@ -1,0 +1,85 @@
+{% set rank = {"style": 16, "character": 32}[mode] %}
+{% set save_ratio = 0.1 %}
+{% set save_steps = [(train_steps * save_ratio)|round|int, 1]|max %}
+# MiniMax-H3-Image LoRA 训练配置(ai-toolkit)
+#
+# 模型在自身 6 步 sigma 网格上无 CFG 采样: sample_steps 固定 6, guidance_scale 固定 1.
+# 训练分辨率为 4MP 起(2048x2048), 低于此值伪影明显; 目录未指定分辨率时按 2048 训练.
+# 权重按 ComfyUI 目录布局放在 MODELS_PATH 下, 缺失时自动下载(默认量化组合约 38GB).
+# cache_text_embeddings 缓存后卸载 Qwen3-VL-32B 文本编码器, 24GB 显存必需;
+# 带参考图的编辑训练依赖编码器在线编码视觉块, 需关闭该项并预留编码器显存.
+---
+job: extension
+config:
+  name: "{{ root_name }}-minimax-h3-image"
+  process:
+    - type: 'sd_trainer'
+      training_folder: "{{ output_dir }}"
+      device: cuda:0
+      network:
+        type: "lora"
+        linear: {{ rank }}
+        linear_alpha: {{ rank }}
+        network_kwargs:
+          ignore_if_contains: ["adaln_proj"]
+      save:
+        dtype: float16
+        save_every: {{ save_steps }}
+        max_step_saves_to_keep: 4
+      datasets:
+{% for directory in directories %}
+{% for repeats, group in directory.resolution_repeats | sort(attribute='repeats') | groupby('repeats') %}
+        - folder_path: "{{ directory.path }}"
+          caption_ext: "txt"
+          num_repeats: {{ repeats }}
+          shuffle_tokens: false
+          cache_latents_to_disk: true
+{% if directory.mask_path %}
+          mask_path: "{{ directory.mask_path }}"
+{% endif %}
+{% if group[0].resolution is not none %}
+          resolution: [{{ group | map(attribute='resolution') | sort | join(', ') }}]
+{% else %}
+          resolution: [2048]
+{% endif %}
+{% endfor %}
+{% endfor %}
+      train:
+        batch_size: 1
+        steps: {{ train_steps }}
+        gradient_accumulation: 1
+        train_unet: true
+        train_text_encoder: false
+        gradient_checkpointing: true
+        noise_scheduler: "flowmatch"
+        optimizer: "adamw8bit"
+        lr: 1e-4
+        dtype: bf16
+        cache_text_embeddings: true
+      model:
+        name_or_path: "Comfy-Org/MiniMax-H3-Image"
+        arch: "minimax_h3_image"
+        quantize: true
+        qtype: "convrot8"
+        quantize_te: true
+        qtype_te: "nvfp4"
+        low_vram: true
+        assistant_lora_path: "ostris/minimax_h3_training_adapter/minimax_h3_image_training_adapter_v1.safetensors"
+      sample:
+        sampler: "flowmatch"
+        sample_every: {{ save_steps }}
+        width: 2048
+        height: 2048
+        prompts:
+{% if head %}
+          - "{{ head }}"
+{% endif %}
+          - "a detailed portrait of a person, natural light"
+        neg: ""
+        seed: 42
+        walk_seed: true
+        guidance_scale: 1
+        sample_steps: 6
+meta:
+  name: "[name]"
+  version: '1.0'

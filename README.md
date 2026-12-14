@@ -19,7 +19,7 @@
 - **相似度排序**：Qwen3-VL-Reranker 对查询文本与图片逐张评分，支持按阈值批量增删标签。
 - **描述**：调用 OpenAI 兼容视觉模型生成自然语言描述，写入 diffusion-pipe 可直接读取的 `captions.json`。
 - **视频**：视频扫描、封面瀑布流、按帧类型抽取训练帧。
-- **就绪**：按 sd-scripts 或 diffusion-pipe 模板生成训练配置并导出，支持多分辨率、蒙版与正则化数据集。
+- **就绪**：按 sd-scripts、diffusion-pipe 或 ai-toolkit 模板生成训练配置并导出，支持多分辨率、蒙版与正则化数据集。
 - **归档**：将已完成任务压缩为 7z（LZMA2 极限压缩），校验后清理工作目录。
 - **长任务**：推理与批量操作统一由 JobManager 编排，经 SSE 推送进度，支持协作式取消。
 
@@ -28,6 +28,7 @@
 ### 训练与配置
 
 - **diffusion-pipe**：以 git 子模块引入，配置位于 `configs/`，包含 Krea2、MOSS 等模型与各数据集的训练、评测配置。
+- **ai-toolkit**：以 git 子模块引入，就绪页可导出 MiniMax-H3-Image LoRA 训练配置（`web_annotator/assets/configs/ai-toolkit/`），运行方式见子模块 `README.md`。
 - **SDXL LoRA**：`train_text_to_image_lora_sdxl.py` 与 `train_dreambooth_lora_sdxl.py` 来自 HuggingFace diffusers 示例并按本项目需求扩展；`train.sh` 汇总常用参数组合。
 - **补丁**：`patches/` 提供 ComfyUI xformers 注意力掩码修正与 diffusion-pipe 学习率探测模块。
 

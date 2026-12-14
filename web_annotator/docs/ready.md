@@ -11,10 +11,11 @@
 | sd-scripts/anima | `lora.toml` / `dataset.toml` / `prompt.txt` | `SD_SCRIPTS_CONFIG_ROOT` |
 | diffusion-pipe/krea2 | `train.toml` / `dataset.toml` | `DIFFUSION_PIPE_CONFIG_ROOT` |
 | diffusion-pipe/moss | `train.toml` / `dataset.toml` | 同上 |
+| ai-toolkit/minimax-h3-image | `train.yaml` | `AI_TOOLKIT_CONFIG_ROOT` |
 
-导出写入 `{格式对应配置根}/{数据集名}-{变体}/`（目录名由数据集名与变体名拼接，使同一数据集的不同变体互不覆盖），位置变量仍按**顶层格式名**推导（`sd-scripts` → `SD_SCRIPTS_CONFIG_ROOT`；`diffusion-pipe` → `DIFFUSION_PIPE_CONFIG_ROOT` / `DIFFUSION_PIPE_OUTPUT_ROOT`），与变体无关；相对路径按 `web_annotator/` 目录解析。目标目录已存在配置时需确认覆盖。切换格式或变体后自动重新生成，各文本区编辑内容随重建丢弃。
+导出写入 `{格式对应配置根}/{数据集名}-{变体}/`（目录名由数据集名与变体名拼接，使同一数据集的不同变体互不覆盖），位置变量仍按**顶层格式名**推导（`sd-scripts` → `SD_SCRIPTS_CONFIG_ROOT`；`diffusion-pipe` → `DIFFUSION_PIPE_CONFIG_ROOT` / `DIFFUSION_PIPE_OUTPUT_ROOT`；`ai-toolkit` → `AI_TOOLKIT_CONFIG_ROOT` / `AI_TOOLKIT_OUTPUT_ROOT`），与变体无关；相对路径按 `web_annotator/` 目录解析。目标目录已存在配置时需确认覆盖。切换格式或变体后自动重新生成，各文本区编辑内容随重建丢弃。
 
-配置文本在渲染时即按 `services/ready.py:export_dir` 写出绝对路径，因此**预览文本与导出写入的文本完全一致**：导出逐字段以编辑后的文本为准，不做任何改写，仅在写入前校验 `.toml` 语法。缺少对应配置根环境变量时生成与导出均报 400。
+配置文本在渲染时即按 `services/ready.py:export_dir` 写出绝对路径，因此**预览文本与导出写入的文本完全一致**：导出逐字段以编辑后的文本为准，不做任何改写，仅在写入前校验 `.toml` 与 `.yaml` 语法。缺少对应配置根环境变量时生成与导出均报 400。
 
 配置文本由 `web_annotator/assets/configs/<格式名>/<变体名>/` 下的 Jinja2 模板渲染（`services/ready.py:_render_files`）：顶层模板目录名即格式名，其下子目录名即变体名，变体目录内 `*.j2` 去掉后缀即该变体的配置文件名；每个模板需要哪些变量由其自身声明决定（`jinja2.meta.find_undeclared_variables` 解析其语法树），再从 `services/ready.py:_VARIABLES` 按变量名取数据。因此新增格式或变体只需在 `assets/configs/` 新建模板目录与模板文件，并按 `<格式大写下划线>_CONFIG_ROOT` 约定命名 `.env` 变量，后端代码无需登记格式、变体、模板或环境变量的对应关系；请求体中的 `train_format` / `variant` 分别以顶层模板目录名与子目录名为准校验。
 
@@ -30,6 +31,13 @@
 - `dataset.toml` 为 diffusion-pipe 结构：顶层 `resolutions = [512, 1024, 1536]` 为该变体的默认训练分辨率（框架读取目录级 `resolutions` 时会先求值该键作为缺省值，故顶层这一项必填）；每个启用且含图的目录按 `num_repeats` 归并成 `[[directory]]` 块——同值的分辨率合并进该块的 `resolutions` 列表（升序），仅当该目录在不同分辨率上分配值不同时才输出多个同 `path` 块（`num_repeats` 是块级标量；框架按块实例化 `DirectoryDataset`，无重复路径限制，缓存目录按分辨率桶区分）。侧栏目录分辨率输入即该块显式声明的 `resolutions`；留空则该块不写 `resolutions`，按顶层默认分辨率训练（此时 `num_repeats` 不再按分辨率均分）。
 - `num_repeats` 与 sd-scripts 同源分配：子集级总重复次数取 `max(块数, ceil(目标图片数 / 启用目录图片总数))`，经同一均分函数按分辨率分配（余数优先分给最靠近 1024 的分辨率）。归并成块的规则由模板（`assets/configs/diffusion-pipe/<变体>/dataset.toml.j2`）决定，代码只给出每目录的逐分辨率重复次数；预览的 `subset_repeats` 两种格式均为逐分辨率列表；重复次数不由用户逐块填写，由「目标图片数 + 各目录分辨率列表」推导。
 - 「正则化」开关两种格式均生效：勾选的 reg 图以类提示词（不含触发词）的 caption 作为普通数据块参与同一损失计算（`num_repeats = 1`，分辨率取侧栏该目录输入），即先验保持；diffusion-pipe 无独立 reg loss 权重旋钮，等价于先验保持权重 1.0。候选目录为 `.env` 的 `REG_ROOT` 下含图片的子目录，由就绪页勾选参与导出的目录（数据量）与各自分辨率；开启开关但 `REG_ROOT` 未配置或无候选时报 400。
+
+### ai-toolkit 差异
+
+- `train.yaml` 为 ai-toolkit 的 `sd_trainer` job 配置：`name` 由数据集名与变体名派生，`training_folder` 取 `{AI_TOOLKIT_OUTPUT_ROOT}/{数据集名}-{变体}`，`steps` 取前端训练步数，`save_every` / `sample_every` 按模板内的 `save_ratio`（默认 0.1）推导。
+- 每个目录按 `num_repeats` 归并为 `datasets` 项：同值的分辨率合并进该项的 `resolution` 列表（升序）；目录未指定分辨率时按 2048 训练；蒙版状态完整的目录附带 `mask_path`。
+- 该变体固定 MiniMax-H3-Image：`arch = minimax_h3_image`，量化 `convrot8` / `nvfp4`，挂载 6 步蒸馏训练适配器；采样固定在模型自身的 6 步 sigma 网格（`sample_steps = 6`、`guidance_scale = 1`）。
+- `cache_text_embeddings` 开启后文本编码器在缓存后卸载（24GB 显存需要）；带参考图的编辑训练须关闭该项并预留编码器显存。
 
 ## 界面
 

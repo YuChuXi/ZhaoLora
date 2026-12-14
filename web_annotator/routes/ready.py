@@ -6,6 +6,7 @@ import logging
 from pathlib import Path
 
 import tomlkit
+import yaml
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from tomlkit.exceptions import ParseError
@@ -212,7 +213,7 @@ def export(
     """按编辑后的配置文本导出整套训练配置到 ``{格式对应配置根}/{数据集名}-{变体}/``.
 
     导出目录与渲染训练配置时所用的一致(``export_dir``), 配置文本内的路径因此无需改写;
-    ``files`` 的文本即最终写入内容, 逐字段以用户编辑后为准, 写入前仅校验 .toml 的语法.
+    ``files`` 的文本即最终写入内容, 逐字段以用户编辑后为准, 写入前校验 .toml 与 .yaml 的语法.
 
     Args:
         ds (Dataset): 当前请求绑定的数据集对象.
@@ -223,7 +224,7 @@ def export(
         TrainExportResult: 实际写入的配置文件文件名列表(不返回绝对路径).
 
     Raises:
-        HTTPException: 无可导出的图片目录、编辑后的 TOML 语法错误、未配置格式对应的
+        HTTPException: 无可导出的图片目录、编辑后的 TOML / YAML 语法错误、未配置格式对应的
             配置根环境变量、数据集当前不可用于导出、目标目录已存在配置且未确认覆盖时抛错.
 
     Callers:
@@ -234,12 +235,17 @@ def export(
     if not exportable_dirs(ds, body.dirs):
         raise HTTPException(400, "没有可导出的图片目录")
     for name in file_names:
-        if not name.endswith(".toml"):
-            continue
-        try:
-            tomlkit.parse(body.files[name])
-        except ParseError as e:
-            raise HTTPException(400, f"编辑后的 {name} 不是合法 TOML: {e}") from e
+        text = body.files[name]
+        if name.endswith(".toml"):
+            try:
+                tomlkit.parse(text)
+            except ParseError as e:
+                raise HTTPException(400, f"编辑后的 {name} 不是合法 TOML: {e}") from e
+        elif name.endswith((".yaml", ".yml")):
+            try:
+                yaml.safe_load(text)
+            except yaml.YAMLError as e:
+                raise HTTPException(400, f"编辑后的 {name} 不是合法 YAML: {e}") from e
 
     try:
         out_dir = export_dir(root.name, body.train_format, body.variant)
