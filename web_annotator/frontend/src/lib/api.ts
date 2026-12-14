@@ -199,6 +199,21 @@ export const SOURCES: Record<Mode, SourceDef> = {
       { type: 'button', role: 'meta', label: '元数据' },
     ],
   },
+  'bilibili-comment': {
+    remote: true,
+    layout: 'search',
+    label: 'Bilibili评论',
+    requireTags: true,
+    noJump: true,
+    preview: 'text',
+    hint: '输入视频 BV 号搜索评论区图片 · 左键写入目录 · 右键大图',
+    fields: [
+      { type: 'text', id: 'video', placeholder: '视频 BV 号' },
+      { type: 'button', role: 'search', label: '搜索' },
+      { type: 'button', role: 'batch', label: '批量下载' },
+      { type: 'button', role: 'meta', label: '元数据' },
+    ],
+  },
   x: {
     remote: true,
     layout: 'search',
@@ -295,6 +310,8 @@ export function thumbUrl(post: Post): string {
       return proxy('bilibili', 'thumb', '', post.preview_url || post.sample_url || '');
     case 'bilibili-video':
       return proxy('bilibili-video', 'thumb', '', post.preview_url || post.sample_url || '');
+    case 'bilibili-comment':
+      return proxy('bilibili-comment', 'thumb', '', post.preview_url || post.sample_url || '');
     case 'x':
       return proxy('x', 'thumb', '', post.preview_url || post.sample_url || '');
     case 'pixiv':
@@ -322,6 +339,8 @@ export function sampleUrl(post: Post): string {
       return proxy('bilibili', null, '', post.sample_url || post.file_url || post.preview_url || '');
     case 'bilibili-video':
       return proxy('bilibili-video', null, '', post.sample_url || post.file_url || post.preview_url || '');
+    case 'bilibili-comment':
+      return proxy('bilibili-comment', null, '', post.sample_url || post.file_url || post.preview_url || '');
     case 'x':
       return proxy('x', null, '', post.sample_url || post.file_url || post.preview_url || '');
     case 'pixiv':
@@ -361,6 +380,8 @@ export function pageUrl(post: Post, artist = ''): string {
     }
     case 'bilibili-video':
       return `https://www.bilibili.com/video/${post.id}`;
+    case 'bilibili-comment':
+      return `https://www.bilibili.com/video/${post.id.split('_')[0]}`;
     case 'x': {
       const parts = post.id.split('_');
       return `https://x.com/${parts[0]}/status/${parts[1] ?? ''}`;

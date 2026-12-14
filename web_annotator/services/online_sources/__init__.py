@@ -26,7 +26,11 @@ from services.online_sources.framework.media import (
 from services.online_sources.danbooru import DanbooruSource
 from services.online_sources.e621 import E621Source
 from services.online_sources.gelbooru import GelbooruSource
-from services.online_sources.bilibili import BilibiliSource, BilibiliVideoSource
+from services.online_sources.bilibili import (
+    BilibiliCommentSource,
+    BilibiliSource,
+    BilibiliVideoSource,
+)
 from services.online_sources.x import XSource
 from services.online_sources.pixiv import PixivSource, fetch_bytes as fetch_pixiv_bytes
 from services.online_sources.mihuashi import MihuashiSource
@@ -38,6 +42,7 @@ register_source(DanbooruSource())
 register_source(E621Source())
 register_source(BilibiliSource())
 register_source(BilibiliVideoSource())
+register_source(BilibiliCommentSource())
 register_source(XSource())
 register_source(PixivSource())
 register_source(MihuashiSource())

@@ -27,6 +27,7 @@ const MODES: Mode[] = [
   'e621',
   'bilibili',
   'bilibili-video',
+  'bilibili-comment',
   'x',
   'pixiv',
   'mihuashi',

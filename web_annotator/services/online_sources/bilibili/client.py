@@ -1,4 +1,4 @@
-"""B 站动态拉取、解析与图片代理.
+"""B 站动态 / 视频评论拉取、解析与图片代理.
 
 基于专业库 ``bilibili-api`` (https://github.com/Nemo2011/bilibili-api) 免登录
 按游标分页拉取用户动态: ``User.get_dynamics_new`` (``web-dynamic/v1/feed/space``),
@@ -6,9 +6,12 @@
 -352/412 风控的问题。单条详情 (下载时需要按动态 ID 取图) 经由桌面版接口
 ``web-dynamic/desktop/v1/detail``, 免登录稳定可用。
 
+视频评论经同库的 ``comment.get_comments_lazy`` (``x/v2/reply/wbi/main``)
+拉取, 库统一处理 WBI 签名; 评论图片与动态图片共用 B 站 CDN 与 Referer。
+
 本模块是 ``services.online_sources.bilibili`` 子包的在线来源实现, 供筛选页的
-``BilibiliSource`` 使用; 图片经 ``fetch_bili_bytes`` 带 B 站 Referer 拉取,
-兼容浏览器防盗链代理。
+``BilibiliSource`` / ``BilibiliCommentSource`` 使用; 图片经 ``fetch_bili_bytes``
+带 B 站 Referer 拉取, 兼容浏览器防盗链代理。
 
 Callers:
     - ``services/online_sources/bilibili/source.py:``
@@ -23,18 +26,20 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from bilibili_api import user
+from bilibili_api import comment, user
+from bilibili_api.comment import CommentResourceType, OrderType
 from bilibili_api.exceptions import NetworkException, ResponseCodeException
 
+from services.core.http import DEFAULT_UA, NetworkError, http_session
 from services.online_sources.bilibili.models import (
     Author,
+    CommentRecord,
     DynamicRecord,
     ImageInfo,
     StatInfo,
     TopicInfo,
     VideoInfo,
 )
-from services.core.http import DEFAULT_UA, NetworkError, http_session
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +71,9 @@ _BILI_HEADERS = {
 
 # 动态 ID -> 解析后的记录, 供下载时按 ID 取图, 避免重复请求
 _dynamic_cache: dict[str, DynamicRecord] = {}
+
+# 评论 rpid -> 解析后的评论, 供下载元数据重建与筛选复用, 避免重复请求
+_comment_cache: dict[str, CommentRecord] = {}
 
 
 async def _desktop_detail(
@@ -528,14 +536,14 @@ async def resolve_record(dynamic_id: str) -> DynamicRecord:
     return record
 
 
-async def fetch_video_record(bvid: str) -> VideoInfo:
+async def fetch_video_record(query: str) -> VideoInfo:
     """免登录获取视频稿件信息 (标题 / 简介 / 发布时间 / 封面 / 画面分辨率).
 
     Args:
-        bvid (str): 视频 BV 号。
+        query (str): 视频 BV 号 (如 ``BV1xx411c7mD``) 或 av 号 (如 ``av80433022``)。
 
     Returns:
-        VideoInfo: 含 desc / pub_ts / width / height 的视频稿件记录,
+        VideoInfo: 含 aid / desc / pub_ts / width / height 的视频稿件记录,
             宽高取自接口顶层 ``dimension`` (视频画面分辨率, 各分 P 可能
             不同; 接口未提供时为 None)。
 
@@ -545,11 +553,15 @@ async def fetch_video_record(bvid: str) -> VideoInfo:
     Callers:
         - ``services/online_sources/bilibili/source.py:BilibiliSource.fetch_meta``
         - ``services/online_sources/bilibili/source.py:BilibiliVideoSource._fill_video_dims``
+        - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.search_session``
+        - ``services/online_sources/bilibili/client.py:resolve_comment``
     """
+    key = query.strip()
+    params = {"aid": int(key[2:])} if key.lower().startswith("av") else {"bvid": key}
     resp = await http_session().get(
         _VIDEO_VIEW_API,
         headers=_BILI_HEADERS,
-        params={"bvid": bvid},
+        params=params,
         timeout=30.0,
     )
     resp.raise_for_status()
@@ -559,6 +571,7 @@ async def fetch_video_record(bvid: str) -> VideoInfo:
     v = data["data"]
     dim = v.get("dimension") or {}
     return VideoInfo(
+        aid=int(v["aid"]),
         bvid=v.get("bvid"),
         title=v.get("title"),
         cover=v.get("pic"),
@@ -569,6 +582,159 @@ async def fetch_video_record(bvid: str) -> VideoInfo:
         width=dim.get("width"),
         height=dim.get("height"),
     )
+
+
+def _parse_comment(
+    rep: dict[str, Any], *, upper_mid: int | None, is_top: bool
+) -> CommentRecord | None:
+    """将一条评论条目解析为统一模型.
+
+    评论图片 URL 统一升为 https (接口返回 http), 尺寸取图片条目自带的
+    ``img_width`` / ``img_height``。评论作者与视频 UP 主相同者标记 ``is_up``。
+
+    Args:
+        rep (dict[str, Any]): 评论原始条目。
+        upper_mid (int | None): 视频 UP 主 UID, 缺失时所有评论 ``is_up`` 为假。
+        is_top (bool): 该评论是否来自接口的置顶评论列表。
+
+    Returns:
+        CommentRecord | None: 解析结果; 缺少 rpid 时返回 None。
+
+    Callers:
+        - ``services/online_sources/bilibili/client.py:fetch_video_comments``
+    """
+    rpid = str(rep.get("rpid_str") or rep.get("rpid") or "").strip()
+    if not rpid:
+        return None
+    member = rep.get("member") or {}
+    mid_raw = member.get("mid")
+    author_mid = int(mid_raw) if mid_raw not in (None, "") else None
+    content = rep.get("content") or {}
+    pictures: list[ImageInfo] = []
+    for pic in content.get("pictures") or []:
+        url = _norm_url(pic.get("img_src"))
+        if not url:
+            continue
+        if url.startswith("http://"):
+            url = "https://" + url[len("http://"):]
+        pictures.append(
+            ImageInfo(url=url, width=pic.get("img_width"), height=pic.get("img_height"))
+        )
+    ctime = rep.get("ctime")
+    return CommentRecord(
+        id=rpid,
+        author_mid=author_mid,
+        author_name=member.get("uname"),
+        pub_ts=int(ctime) if ctime is not None else None,
+        text=re.sub(r"\s+", " ", content.get("message") or "").strip(),
+        pictures=pictures,
+        is_top=is_top,
+        is_up=author_mid is not None and author_mid == upper_mid,
+    )
+
+
+async def fetch_video_comments(
+    aid: int, *, offset: str = ""
+) -> tuple[list[CommentRecord], str, bool]:
+    """拉取一页视频主评论 (含置顶评论) 并解析.
+
+    接口按热度返回主评论, 置顶评论单独列在 ``top_replies`` 与 ``top`` 的
+    ``upper`` / ``admin`` 项; 合并后按 rpid 去重, 置顶标记写入
+    ``CommentRecord.is_top``。分页游标取自
+    ``cursor.pagination_reply.next_offset``, 为空表示没有后续页。
+    解析结果写入进程内 ``_comment_cache``, 供元数据刷新按 rpid 定位。
+
+    Args:
+        aid (int): 视频 av 号。
+        offset (str): 分页游标, 首页传空字符串。
+
+    Returns:
+        tuple[list[CommentRecord], str, bool]: ``(本页评论, 下一页游标, 是否还有更多)``。
+
+    Raises:
+        ResponseCodeException: 接口返回非 0 code (重试耗尽后)。
+
+    Callers:
+        - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.search_session``
+        - ``services/online_sources/bilibili/client.py:resolve_comment``
+    """
+    data = await _retry_coro(
+        lambda: comment.get_comments_lazy(
+            aid,
+            CommentResourceType.VIDEO,
+            offset=offset,
+            order=OrderType.LIKE,
+        ),
+        what=f"视频 {aid} 评论",
+        is_transient=lambda exc: (
+            isinstance(exc, ResponseCodeException) and exc.code in TRANSIENT_CODES
+        ),
+    )
+    upper = (data.get("upper") or {}).get("mid")
+    upper_mid = int(upper) if upper not in (None, "") else None
+    top_block = data.get("top") or {}
+    top_replies = [*(data.get("top_replies") or [])]
+    for key in ("upper", "admin"):
+        rep = top_block.get(key)
+        if isinstance(rep, dict) and (rep.get("rpid_str") or rep.get("rpid")):
+            top_replies.append(rep)
+    top_ids = {str(rep.get("rpid_str") or rep.get("rpid") or "") for rep in top_replies}
+    records: list[CommentRecord] = []
+    seen: set[str] = set()
+    for rep in [*top_replies, *(data.get("replies") or [])]:
+        rpid = str(rep.get("rpid_str") or rep.get("rpid") or "").strip()
+        if not rpid or rpid in seen:
+            continue
+        record = _parse_comment(
+            rep, upper_mid=upper_mid, is_top=rpid in top_ids
+        )
+        if record is None:
+            continue
+        seen.add(rpid)
+        records.append(record)
+        _comment_cache[rpid] = record
+    cursor = data.get("cursor") or {}
+    next_offset = (cursor.get("pagination_reply") or {}).get("next_offset") or ""
+    has_more = bool(next_offset) and next_offset != offset
+    return records, next_offset, has_more
+
+
+async def resolve_comment(bvid: str, rpid: str) -> CommentRecord:
+    """按视频与评论编号取解析后的评论记录 (优先进程内缓存).
+
+    缓存未命中时按视频当前评论页顺序逐页扫描, 直到命中或没有后续页;
+    扫描到的评论同时写入缓存, 由后续请求复用。
+
+    Args:
+        bvid (str): 视频 BV 号 (或 av 号)。
+        rpid (str): 评论编号。
+
+    Returns:
+        CommentRecord: 含正文 / 作者 / 图片 / 置顶与 UP 主标记的评论记录。
+
+    Raises:
+        ValueError: 视频无有效 av 号, 或评论不存在。
+
+    Callers:
+        - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.fetch_meta``
+    """
+    record = _comment_cache.get(rpid)
+    if record is not None:
+        return record
+    video = await fetch_video_record(bvid)
+    if video.aid is None:
+        raise ValueError(f"视频 {bvid} 无有效 aid")
+    offset = ""
+    while True:
+        records, next_offset, has_more = await fetch_video_comments(
+            video.aid, offset=offset
+        )
+        for item in records:
+            if item.id == rpid:
+                return item
+        if not has_more:
+            raise ValueError(f"评论 {rpid} 不存在")
+        offset = next_offset
 
 
 async def fetch_bili_bytes(

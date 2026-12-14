@@ -1,9 +1,14 @@
-"""B 站来源客户端: 将用户动态的每张图映射为一张 BooruPost 卡片.
+"""B 站来源客户端: 动态图源 / 视频源 / 评论图源, 统一映射为 BooruPost 卡片.
 
-`tags` 参数承载 B 站 UID, `extra` 为筛选串 (``type:`` / ``after:`` /
-``before:`` / ``keyword:``)。搜索时先分页拉取该用户全部动态并解析, 按
-筛选条件过滤后把所有可展示图片展开为扁平列表, 缓存于进程内并按其序号
-分页返回; 下载时按 ``{动态ID}_{图片序号}`` 的 pid 解析原图 URL 并写入磁盘。
+动态图源与视频源的 ``tags`` 参数承载 B 站 UID, ``extra`` 为筛选串
+(``type:`` / ``after:`` / ``before:`` / ``keyword:``); 搜索时先分页拉取
+该用户全部动态并解析, 按筛选条件过滤后把所有可展示图片展开为扁平列表,
+缓存于进程内并按其序号分页返回; 下载时按 ``{动态ID}_{图片序号}`` 的 pid
+解析原图 URL 并写入磁盘。
+
+评论图源的 ``tags`` 参数承载视频 BV 号或 av 号, ``extra`` 为
+``only:top`` / ``only:up`` 筛选; 按热度拉取视频主评论 (含置顶评论),
+展开评论携带的图片, 帖子 pid 为 ``{BV号}_{评论rpid}_{图片序号}``。
 
 Callers:
     - ``services/online_sources/__init__.py:`` (注册)
@@ -21,18 +26,30 @@ from datetime import date, datetime
 from pathlib import Path
 
 from services.core.video_scanner import VIDEO_EXTS
-from services.online_sources.framework.base import ConditionField, ConditionOption, ConditionSpec, ImagePolicy, SourceClient
+from services.models import BooruPost
 from services.online_sources.bilibili.client import (
     fetch_bili_bytes,
     fetch_dynamics,
-    resolve_record,
+    fetch_video_comments,
     fetch_video_record,
+    resolve_comment,
+    resolve_record,
 )
-from services.online_sources.bilibili.models import DynamicRecord, SessionState
+from services.online_sources.bilibili.models import (
+    CommentRecord,
+    CommentSessionState,
+    DynamicRecord,
+    SessionState,
+)
+from services.online_sources.framework.base import (
+    ConditionField,
+    ConditionOption,
+    ConditionSpec,
+    ImagePolicy,
+    SourceClient,
+)
 from services.online_sources.framework.session import SessionStore
 from services.online_sources.framework.utils import find_downloaded, probe_image_size
-
-from services.models import BooruPost
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +136,7 @@ class BilibiliSource(SourceClient):
     Callers:
         - ``services/online_sources/framework/base.py:register_source``
         - ``services/online_sources/bilibili/source.py:BilibiliVideoSource`` (基类)
+        - ``services/online_sources/bilibili/source.py:BilibiliCommentSource`` (基类)
     """
 
     name = "bilibili"
@@ -421,6 +439,7 @@ class BilibiliSource(SourceClient):
             - ``services/online_sources/framework/base.py:SourceClient.download`` (经 ``media.download_post`` 委托)
             - ``services/online_sources/batch.py:download_one``
             - ``services/online_sources/bilibili/source.py:BilibiliVideoSource.download`` (经 ``super()`` 调用图片分支)
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource`` (继承图片下载)
         """
         pid = post.id
         stem = Path(post.filename).stem
@@ -843,3 +862,245 @@ class BilibiliVideoSource(BilibiliSource):
             "id": post.id,
             "files": created,
         }
+
+
+class BilibiliCommentSource(BilibiliSource):
+    """B 站视频评论图片源: 将视频评论区的图片映射为 BooruPost 卡片.
+
+    查询值为视频 BV 号或 av 号, 按热度拉取主评论 (含置顶评论), 把评论
+    正文作为标签、评论图片作为帖子展开; 支持 ``only:top`` (仅置顶) 与
+    ``only:up`` (仅UP主) 筛选, 同时给出时取交集。评论分页为游标式,
+    会话持有评论游标与视频标识, 未登录仅有接口返回的首页评论。
+
+    Callers:
+        - ``services/online_sources/framework/base.py:register_source``
+    """
+
+    name = "bilibili-comment"
+    prefix = "bc"
+    session_based = True
+    condition = ConditionSpec(
+        fields=(
+            ConditionField(
+                kind="chips",
+                key="only",
+                label="筛选",
+                options=(
+                    ConditionOption(value="top", label="仅置顶"),
+                    ConditionOption(value="up", label="仅UP主"),
+                ),
+                join="repeat",
+            ),
+        ),
+        default="",
+    )
+
+    def parse_query(self, tags: str, extra: str) -> dict[str, str]:
+        """解析评论图源查询串: ``tags`` 为视频号, ``extra`` 为 ``only:`` 筛选.
+
+        Args:
+            tags (str): 视频 BV 号或 av 号.
+            extra (str): 筛选串, 支持 ``only:top`` 与 ``only:up``.
+
+        Returns:
+            dict[str, str]: ``{"video": 视频号, "only": 逗号分隔的筛选值}``。
+
+        Callers:
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.search_session``
+        """
+        out = {"video": str(tags).strip(), "only": ""}
+        only: list[str] = []
+        for token in (extra or "").split():
+            if token.startswith("only:"):
+                value = token[len("only:"):].strip().lower()
+                if value in ("top", "up"):
+                    only.append(value)
+        out["only"] = ",".join(dict.fromkeys(only))
+        return out
+
+    def _only_match(self, record: CommentRecord, only: set[str]) -> bool:
+        """判断评论是否满足 ``only:`` 筛选.
+
+        多选时取交集: 同时勾选"仅置顶"与"仅UP主"只保留置顶且由 UP 主
+        发布的评论; 未选择筛选值时全部命中。
+
+        Args:
+            record (CommentRecord): 评论记录.
+            only (set[str]): 选中的筛选值集合 (``top`` / ``up``).
+
+        Returns:
+            bool: 是否命中筛选。
+
+        Callers:
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.search_session``
+        """
+        return ("top" not in only or record.is_top) and (
+            "up" not in only or record.is_up
+        )
+
+    def _expand_comment(self, bvid: str, record: CommentRecord) -> list[BooruPost]:
+        """将一条评论展开为其携带的图片帖.
+
+        帖子 id 为 ``{BV号}_{评论rpid}_{图片序号}``, 评论正文写入 tags,
+        宽高取评论图片条目自带尺寸; 无图片评论不产出帖子。
+
+        Args:
+            bvid (str): 视频 BV 号, 作为帖子 id 前缀。
+            record (CommentRecord): 评论记录。
+
+        Returns:
+            list[BooruPost]: 图片帖列表。
+
+        Callers:
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.search_session``
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.fetch_meta``
+        """
+        if not record.pictures:
+            return []
+        base = f"{bvid}_{record.id}"
+        return [
+            BooruPost(
+                source=self.name,
+                id=f"{base}_{i}",
+                width=img.width or 0,
+                height=img.height or 0,
+                posted_at=_pub_iso(record.pub_ts),
+                file_url=img.url,
+                preview_url=img.url + "@480w_480h_1e.webp",
+                sample_url=img.url + "@1280w_1280h_1e.webp",
+                tags=record.text,
+            )
+            for i, img in enumerate(record.pictures)
+        ]
+
+    async def search_session(
+        self,
+        tags: str,
+        session: str,
+        order: str,
+        extra: str,
+    ) -> tuple[list[BooruPost], bool, str]:
+        """按会话续拉下一批评论图片, 返回 (posts, has_more, session_token).
+
+        视频号首次解析为 av 号与 BV 号后写入会话状态; 每次从评论游标拉取
+        一页主评论并展开, 若该页没有可用图片则继续拉取, 直到出现非空批次
+        或上游没有后续页。置顶与 UP 主筛选在评论层执行, 会话式分页游标不
+        因空结果推进, 便于批量下载在风控空心响应后重试同一游标。
+
+        Args:
+            tags (str): 视频 BV 号或 av 号。
+            session (str): 会话 token, 新搜索传空字符串。
+            order (str): 排序参数, 本源按热度返回, 忽略该值。
+            extra (str): 筛选串 (``only:top`` / ``only:up``)。
+
+        Returns:
+            tuple[list[BooruPost], bool, str]: ``(本批图片帖, 是否还有更多, 会话 token)``。
+
+        Raises:
+            ValueError: 视频号为空或无法解析为有效视频。
+
+        Callers:
+            - ``routes/online_sources.py:search``
+            - ``services/online_sources/batch.py:fill_buffer``
+        """
+        f = self.parse_query(tags, extra)
+        video = f["video"]
+        if not video:
+            raise ValueError("请输入视频 BV 号")
+        only = {value for value in f["only"].split(",") if value}
+        sess = await self._sessions.acquire(session, self.name, (video, f["only"]))
+        async with sess.lock:
+            st = sess.state
+            if st is None:
+                st = CommentSessionState()
+                sess.state = st
+            if not st.bvid:
+                info = await fetch_video_record(video)
+                if not info.aid or not info.bvid:
+                    raise ValueError(f"视频 {video} 无有效 BV 号")
+                st.aid, st.bvid = info.aid, info.bvid
+            page_posts: list[BooruPost] = []
+            has_more = False
+            while not page_posts:
+                records, next_offset, has_more = await fetch_video_comments(
+                    st.aid, offset=st.offset
+                )
+                if has_more:
+                    st.offset = next_offset
+                page_posts = [
+                    post
+                    for record in records
+                    if self._only_match(record, only)
+                    for post in self._expand_comment(st.bvid, record)
+                ]
+                if not has_more:
+                    break
+        return page_posts, has_more, sess.token
+
+    def split(self, stem: str) -> str:
+        """从 stem 拆出本来源 pid, 非本来源格式抛 ValueError.
+
+        pid 为 ``{BV号}_{评论rpid}_{图片序号}``, 经 ``_split_comment_pid`` 校验。
+
+        Args:
+            stem (str): 文件名 stem, 形如 ``bc{BV号}_{评论rpid}_{图片序号}``。
+
+        Returns:
+            str: 去掉前缀后的帖子 pid。
+
+        Raises:
+            ValueError: stem 不属于本来源或 pid 格式非法。
+
+        Callers:
+            - ``services/online_sources/framework/base.py:detect_source``
+        """
+        rest = stem[len(self.prefix):] if stem.startswith(self.prefix) else ""
+        self._split_comment_pid(rest)
+        return rest
+
+    def _split_comment_pid(self, pid: str) -> tuple[str, str, int]:
+        """将 ``{BV号}_{评论rpid}_{图片序号}`` 拆为三段.
+
+        Args:
+            pid (str): 帖子 pid。
+
+        Returns:
+            tuple[str, str, int]: ``(BV号, 评论rpid, 图片序号)``。
+
+        Raises:
+            ValueError: 段数不为 3、BV 号格式非法或编号非数字。
+
+        Callers:
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.split``
+            - ``services/online_sources/bilibili/source.py:BilibiliCommentSource.fetch_meta``
+        """
+        parts = pid.split("_")
+        if len(parts) != 3:
+            raise ValueError(f"非法 id: {pid}")
+        bvid, rpid, index = parts
+        if not bvid.startswith("BV") or not rpid.isdigit() or not index.isdigit():
+            raise ValueError(f"非法 id: {pid}")
+        return bvid, rpid, int(index)
+
+    async def fetch_meta(self, out_dir: Path, pid: str) -> None:
+        """按 pid 重新解析评论并写入帖元数据.
+
+        Args:
+            out_dir (Path): 数据集工作目录。
+            pid (str): ``{BV号}_{评论rpid}_{图片序号}``。
+
+        Returns:
+            None: 元数据写入目标 meta 目录。
+
+        Raises:
+            ValueError: pid 不合法, 或评论已无该序号的图片。
+
+        Callers:
+            - ``routes/online_sources.py:_run_refresh``
+        """
+        bvid, rpid, index = self._split_comment_pid(pid)
+        record = await resolve_comment(bvid, rpid)
+        posts = self._expand_comment(bvid, record)
+        if index >= len(posts):
+            raise ValueError(f"评论 {rpid} 无第 {index + 1} 张图片")
+        self._write_meta(out_dir, pid, posts[index])

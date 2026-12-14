@@ -1,7 +1,8 @@
-"""B 站动态数据模型.
+"""B 站动态与视频评论数据模型.
 
 与 ``bilibili_test/fetch_dynamics.py`` 采用同一套结构化模型, 供在线来源
-(``services/online_sources/bilibili/source.py``) 解析动态并将每张图映射为一张卡片.
+(``services/online_sources/bilibili/source.py``) 解析动态与评论, 并将每张图
+映射为一张卡片.
 
 Callers:
     - ``services/online_sources/bilibili/client.py:`` 模块
@@ -58,9 +59,10 @@ class VideoInfo(BaseModel):
     """视频稿件信息.
 
     动态接口仅提供 bvid/title/cover/duration_text/play; 视频信息接口
-    (``client.fetch_video_record``) 另有 desc/pub_ts/width/height, 均可选。
+    (``client.fetch_video_record``) 另有 aid/desc/pub_ts/width/height, 均可选。
 
     Args:
+        aid (int | None): 视频 av 号 (仅视频信息接口)。
         bvid (str | None): 视频 BV 号。
         title (str | None): 视频标题。
         cover (str | None): 视频封面 URL。
@@ -72,6 +74,7 @@ class VideoInfo(BaseModel):
         height (int | None): 视频画面高 (仅视频信息接口 dimension)。
     """
 
+    aid: int | None = None
     bvid: str | None
     title: str | None
     cover: str | None
@@ -133,5 +136,43 @@ class SessionState(BaseModel):
     """
 
     offsets: list[str] = Field(default_factory=lambda: [""])
+
+
+class CommentRecord(BaseModel):
+    """视频评论区的一条主评论.
+
+    Args:
+        id (str): 评论 rpid (评论编号)。
+        author_mid (int | None): 评论作者 UID。
+        author_name (str | None): 评论作者昵称。
+        pub_ts (int | None): 评论发布时间 Unix 秒。
+        text (str): 评论正文 (空白折叠为单空格)。
+        pictures (list[ImageInfo]): 评论携带的图片原图列表。
+        is_top (bool): 是否为该视频的置顶评论。
+        is_up (bool): 是否为视频 UP 主发布的评论。
+    """
+
+    id: str
+    author_mid: int | None
+    author_name: str | None
+    pub_ts: int | None
+    text: str
+    pictures: list[ImageInfo]
+    is_top: bool = False
+    is_up: bool = False
+
+
+class CommentSessionState(BaseModel):
+    """视频评论图片源的续拉状态.
+
+    Attributes:
+        offset (str): 评论分页游标, 空串表示从第一页开始。
+        aid (int): 视频 av 号, 首次搜索解析后缓存, 供续拉复用。
+        bvid (str): 视频 BV 号, 用作帖子 id 前缀与文件名。
+    """
+
+    offset: str = ""
+    aid: int = 0
+    bvid: str = ""
 
 

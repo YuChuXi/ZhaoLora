@@ -26,6 +26,7 @@ function messageOf(error: unknown): string {
 function tagsOf(mode: Mode, fields: Record<string, string>): string {
   if (mode === 'gelbooru' || mode === 'danbooru' || mode === 'e621') return fields.tags ?? '';
   if (mode === 'pixiv') return fields.query ?? '';
+  if (mode === 'bilibili-comment') return fields.video ?? '';
   if (mode === 'video') return '';
   return fields.uid ?? '';
 }
@@ -37,7 +38,7 @@ function extraOf(
 ): string {
   if (mode === 'pixiv') return `mode:${fields.mode || 'user'}`;
   if (mode === 'mihuashi') return `mode:${fields.mode || 'artworks'}`;
-  if (mode === 'bilibili' || mode === 'bilibili-video') {
+  if (mode === 'bilibili' || mode === 'bilibili-video' || mode === 'bilibili-comment') {
     return fields.extra ?? conditions[mode]?.default ?? '';
   }
   return fields.extra ?? '';

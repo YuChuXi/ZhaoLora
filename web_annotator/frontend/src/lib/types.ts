@@ -71,7 +71,7 @@ export interface SearchResult {
   stored: number;
 }
 
-export type Mode = 'local' | 'gelbooru' | 'danbooru' | 'e621' | 'bilibili' | 'bilibili-video' | 'x' | 'pixiv' | 'mihuashi' | 'video';
+export type Mode = 'local' | 'gelbooru' | 'danbooru' | 'e621' | 'bilibili' | 'bilibili-video' | 'bilibili-comment' | 'x' | 'pixiv' | 'mihuashi' | 'video';
 
 export type SortKey =
   | 'name'
