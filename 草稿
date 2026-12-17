@@ -123,3 +123,6 @@ long hair, hair between eyes, hair flower, braided bangs, grey hair, dress, whit
  - CLIP ViT-L/14 + LinUCB
 
 添加全局存储管理, 数据集存储管理, 包括数据集的各个之类(子目录, 回收站, 缓存, 蒙板, 诸如此类). 全局支持按数据集/ 之类等维度分组. 以及可视化
+
+
+加一个集成以及对应的元数据缓存并支持以mossimage的layout控制格式输出

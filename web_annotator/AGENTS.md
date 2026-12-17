@@ -60,7 +60,10 @@ docs/                          功能说明文档
 - `run(emit)` 在 `asyncio.to_thread` 的工作线程执行，通过 `emit(JobSnapshot)` 线程安全
   回传进度；SSE 由 `event_stream` 输出。
 - 进度对象（各模块的 `*Progress` dataclass）须提供 `snapshot() -> JobSnapshot` 供推送。
-- 取消采用协作式：`cancel_fn` 置 `cancel_requested` 标志，业务循环内检查后主动退出。
+- 排队任务的快照 `message` 由 `JobManager` 维护为当前阻塞它的前序任务说明，业务代码
+  不得写入排队态进度。
+- 取消采用协作式：运行中任务的 `cancel_fn` 置 `cancel_requested` 标志，业务循环内检查
+  后主动退出；排队中的任务取消后立即置为 `cancelled`，不再执行。
 
 ### 2.3 任务运行时 —— `services/dataset/runtime.py`
 

@@ -91,9 +91,11 @@ async def job_events(request: Request, job_id: str) -> StreamingResponse:
 
 
 @jobs_router.post("/{job_id}/cancel")
-def job_cancel(request: Request, job_id: str) -> JobCancelResponse:
+async def job_cancel(request: Request, job_id: str) -> JobCancelResponse:
     """
-    请求协作取消长任务. 
+    请求取消长任务.
+
+    声明为协程以使队列状态修改与分组调度在同一事件循环内串行执行.
 
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx`` : 取消评分任务.

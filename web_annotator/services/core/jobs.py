@@ -21,6 +21,7 @@ import asyncio
 import inspect
 import logging
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -132,27 +133,44 @@ class JobProgress:
 
 @dataclass
 class Job:
-    """单个长任务状态.
+    """单个长任务: 执行函数、分组归属与最新快照.
 
     Callers:
         - ``services/core/jobs.py:JobManager``
-        - ``services/core/jobs.py:JobManager.event_stream`` (SSE 事件流)
     """
 
     id: str
     kind: str
     group: str
     dataset: str
+    run: RunFn = field(repr=False)
     latest: JobSnapshot = field(default_factory=lambda: JobSnapshot(status="queued"))
     event: asyncio.Event = field(default_factory=asyncio.Event)
     cancel_fn: Callable[[], None] | None = None
-    _task: asyncio.Task | None = field(default=None, repr=False)
+
+
+@dataclass
+class _GroupState:
+    """单个互斥分组的调度状态.
+
+    Attributes:
+        queue (deque[Job]): 等待执行的任务, 按提交顺序排列.
+        running (Job | None): 正在执行的任务.
+        worker (asyncio.Task | None): 顺序消费队列的协程任务.
+
+    Callers:
+        - ``services/core/jobs.py:JobManager``
+    """
+
+    queue: deque[Job] = field(default_factory=deque)
+    running: Job | None = None
+    worker: asyncio.Task | None = None
 
 
 class JobManager:
     """全局长任务管理器.
 
-    通过 ``group`` 参数实现互斥分组: 同一组内任务串行, 不同组之间可并行.
+    通过 ``group`` 参数实现互斥分组: 同一组内任务按提交顺序串行, 不同组之间可并行.
 
     Callers:
         - ``server.py:main`` (挂到 ``app.state.jobs``)
@@ -160,7 +178,7 @@ class JobManager:
     """
 
     def __init__(self) -> None:
-        """初始化锁与任务表.
+        """初始化分组调度状态与任务表.
 
         Returns:
             None
@@ -168,7 +186,7 @@ class JobManager:
         Callers:
             - ``server.py:main``
         """
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._groups: dict[str, _GroupState] = {}
         self._jobs: dict[str, Job] = {}
 
     def get(self, job_id: str) -> Job | None:
@@ -259,6 +277,7 @@ class JobManager:
             kind=kind,
             group=group,
             dataset=dataset,
+            run=run,
             latest=JobSnapshot(
                 status="queued",
                 kind=kind,
@@ -268,20 +287,28 @@ class JobManager:
             cancel_fn=cancel_fn,
         )
         self._jobs[job_id] = job
-        job.event.set()
-        loop = asyncio.get_running_loop()
-        job._task = loop.create_task(self._execute(job, run))
+        state = self._groups.get(group)
+        if state is None:
+            state = _GroupState()
+            self._groups[group] = state
+        state.queue.append(job)
+        self._refresh_waiting(state)
+        if state.worker is None:
+            state.worker = asyncio.get_running_loop().create_task(self._drain(group, state))
         logger.info("提交任务 kind=%s group=%s dataset=%s job_id=%s", kind, group, dataset, job_id)
         return job_id
 
     def cancel(self, job_id: str) -> JobSnapshot:
         """请求协作取消.
 
+        尚未开始执行的排队任务直接置为 ``cancelled``; 运行中的任务仅置
+        ``cancel_requested``, 由业务循环协作退出.
+
         Args:
             job_id: 任务 ID.
 
         Returns:
-            JobSnapshot: 标记为 ``cancel_requested`` 的最新快照.
+            JobSnapshot: 取消后的最新快照.
 
         Raises:
             KeyError: 任务不存在.
@@ -294,6 +321,19 @@ class JobManager:
             raise KeyError(job_id)
         if job.latest.status in TERMINAL:
             return job.latest
+        if job.latest.status == "queued":
+            state = self._groups[job.group]
+            state.queue.remove(job)
+            snap = job.latest.model_copy(
+                update={
+                    "status": "cancelled",
+                    "cancel_requested": True,
+                    "message": "已在等待执行时取消",
+                }
+            )
+            self._publish(job, snap)
+            logger.info("任务在排队时取消 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job_id)
+            return snap
         if job.cancel_fn is not None:
             job.cancel_fn()
         logger.info("请求取消任务 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job_id)
@@ -305,6 +345,31 @@ class JobManager:
         )
         self._publish(job, snap)
         return snap
+
+    def _refresh_waiting(self, state: _GroupState) -> None:
+        """刷新组内排队任务的等待说明.
+
+        等待说明指向组内正在执行的任务, 无执行中任务时为等待执行; 任务入队与
+        开始执行时调用, 使排队快照始终反映阻塞原因.
+
+        Args:
+            state (_GroupState): 分组调度状态.
+
+        Returns:
+            None
+
+        Callers:
+            - ``services/core/jobs.py:JobManager.submit``
+            - ``services/core/jobs.py:JobManager._drain``
+        """
+        message = (
+            f"等待 {state.running.kind} 任务完成（{state.running.dataset}）"
+            if state.running is not None
+            else "等待执行"
+        )
+        for job in state.queue:
+            if job.latest.message != message:
+                self._publish(job, job.latest.model_copy(update={"message": message}))
 
     def _publish(self, job: Job, snap: JobSnapshot) -> None:
         """写入最新快照并唤醒 SSE 等待方.
@@ -318,6 +383,7 @@ class JobManager:
         Callers:
             - ``services/core/jobs.py:JobManager._execute``
             - ``services/core/jobs.py:JobManager.cancel``
+            - ``services/core/jobs.py:JobManager._refresh_waiting``
         """
         payload = snap.model_copy(
             update={
@@ -350,17 +416,41 @@ class JobManager:
         """
         loop.call_soon_threadsafe(self._publish, job, snap)
 
-    async def _execute(self, job: Job, run: RunFn) -> None:
-        """在锁内执行任务并发布终态.
+    async def _drain(self, group: str, state: _GroupState) -> None:
+        """按提交顺序串行执行组内任务.
+
+        每取出一项前刷新其余等待者的说明; 队列耗尽后清理分组调度状态.
 
         Args:
-            job: 任务对象.
-            run: 同步或异步可调用对象, 签名 ``run(emit)``.
+            group (str): 互斥分组名.
+            state (_GroupState): 分组调度状态.
 
         Returns:
             None
+
         Callers:
             - ``services/core/jobs.py:JobManager.submit``
+        """
+        while state.queue:
+            job = state.queue.popleft()
+            state.running = job
+            self._refresh_waiting(state)
+            await self._execute(job)
+        state.running = None
+        state.worker = None
+        del self._groups[group]
+
+    async def _execute(self, job: Job) -> None:
+        """执行单个任务并发布终态.
+
+        Args:
+            job (Job): 待执行的任务.
+
+        Returns:
+            None
+
+        Callers:
+            - ``services/core/jobs.py:JobManager._drain``
         """
         loop = asyncio.get_running_loop()
 
@@ -368,7 +458,7 @@ class JobManager:
             """线程安全发布快照.
 
             Args:
-                snap: 待发布的快照.
+                snap (JobSnapshot): 待发布的快照.
 
             Returns:
                 None
@@ -378,70 +468,45 @@ class JobManager:
             """
             self._emit_from_thread(loop, job, snap)
 
-        async with self._locks.setdefault(job.group, asyncio.Lock()):
-            if job.latest.cancel_requested and job.latest.status == "queued":
-                self._publish(
-                    job,
-                    JobSnapshot(
-                        status="cancelled",
-                        message="已在等待执行时取消",
-                        kind=job.kind,
-                        dataset=job.dataset,
-                    ),
-                )
-                logger.info("任务在排队时取消 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job.id)
-                return
+        self._publish(job, job.latest.model_copy(update={"status": "running", "message": ""}))
+        logger.info("任务开始运行 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job.id)
 
-            self._publish(job, job.latest.model_copy(update={"status": "running"}))
-            logger.info("任务开始运行 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job.id)
+        try:
+            if inspect.iscoroutinefunction(job.run):
+                result = await job.run(emit)
+            else:
+                result = await asyncio.to_thread(job.run, emit)
+        except Exception as e:
+            self._publish(
+                job,
+                JobSnapshot(
+                    status="error",
+                    message=str(e),
+                    kind=job.kind,
+                    dataset=job.dataset,
+                ),
+            )
+            logger.error(
+                "任务执行失败 kind=%s dataset=%s job_id=%s: %s",
+                job.kind,
+                job.dataset,
+                job.id,
+                e,
+            )
+            return
 
-            def thread_main() -> JobResult | None:
-                """在工作线程执行 ``run``.
-
-                Returns:
-                    JobResult | None: ``run`` 的返回值.
-
-                Callers:
-                    - ``services/core/jobs.py:JobManager._execute`` (经 ``asyncio.to_thread`` 调度)
-                """
-                return run(emit)
-
-            try:
-                if inspect.iscoroutinefunction(run):
-                    result = await run(emit)
-                else:
-                    result = await asyncio.to_thread(thread_main)
-            except Exception as e:
-                self._publish(
-                    job,
-                    JobSnapshot(
-                        status="error",
-                        message=str(e),
-                        kind=job.kind,
-                        dataset=job.dataset,
-                    ),
-                )
-                logger.error(
-                    "任务执行失败 kind=%s dataset=%s job_id=%s: %s",
-                    job.kind,
-                    job.dataset,
-                    job.id,
-                    e,
-                )
-                return
-
-            final = job.latest
-            if final.status not in TERMINAL:
-                self._publish(
-                    job,
-                    final.model_copy(
-                        update={
-                            "status": "done",
-                            "result": result,
-                        }
-                    ),
-                )
-                logger.info("任务完成 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job.id)
+        final = job.latest
+        if final.status not in TERMINAL:
+            self._publish(
+                job,
+                final.model_copy(
+                    update={
+                        "status": "done",
+                        "result": result,
+                    }
+                ),
+            )
+            logger.info("任务完成 kind=%s dataset=%s job_id=%s", job.kind, job.dataset, job.id)
 
     async def event_stream(self, job_id: str) -> AsyncIterator[str]:
         """异步生成 Server-Sent Events 文本块.
