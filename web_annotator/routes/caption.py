@@ -92,11 +92,14 @@ def delete_many(ds: DatasetDep, body: CaptionDeleteBody) -> CaptionDeleteRespons
         img_abs = resolve_path(ds, rel)
         if not img_abs.is_file():
             raise HTTPException(404, f"图片不存在: {rel}")
-        store = stores.setdefault(img_abs.parent, load_captions(img_abs.parent))
+        store = stores.setdefault(
+            img_abs.parent,
+            load_captions(ds.storage.captions_file(img_abs.parent)),
+        )
         if store.pop(img_abs.name, None) is not None:
             deleted += 1
     for parent, store in stores.items():
-        write_captions(parent, store)
+        write_captions(ds.storage.captions_file(parent), store)
     logger.info(
         "批量删描述 dataset=%s 请求=%d 实际删除=%d", ds.name, len(body.paths), deleted
     )

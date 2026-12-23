@@ -138,7 +138,6 @@ def stats(ds: DatasetDep, body: StatsBody) -> TagStatsResult:
         - ``frontend/src/pages/tags/TagsPage.tsx``
         - ``frontend/src/pages/tag-check/TagCheckPage.tsx``
     """
-    root = ds.root
     selected = ds.select(body.dirs)
     if not selected:
         raise HTTPException(400, "请选择目录")
@@ -149,7 +148,7 @@ def stats(ds: DatasetDep, body: StatsBody) -> TagStatsResult:
     if body.match_mode not in ("exact", "regex", "danbooru"):
         raise HTTPException(400, "match_mode 须为 exact / regex / danbooru")
 
-    zh_map = load_translation_map(root)
+    zh_map = load_translation_map(ds.storage.task)
     result = count_tags(
         [w.path for w in selected],
         zh_map=zh_map,
@@ -198,8 +197,7 @@ async def translate_missing(ds: DatasetDep, body: TranslateMissingBody) -> dict:
     Callers:
         - ``frontend/src/pages/tags/TagsPage.tsx``
     """
-    root = ds.root
-    result = await translate_missing_tags(body.tags, root)
+    result = await translate_missing_tags(body.tags, ds.storage.task)
     logger.info(
         "补译缺失标签 dataset=%s 目标=%d 已翻译=%d",
         ds.name,
@@ -229,7 +227,7 @@ async def clean(request: Request, ds: DatasetDep, body: CleanBody) -> JobSubmitR
     if not works:
         raise HTTPException(400, "请选择目录")
 
-    scores = load_score_json(root, ".aesthetic_scores.json") if body.inject_pony_score else {}
+    scores = load_score_json(rt.storage.aesthetic_scores_file) if body.inject_pony_score else {}
     payload = body
     prog = JobProgress(
         status="running",
@@ -340,7 +338,7 @@ async def batch_edit(request: Request, ds: DatasetDep, body: BatchEditBody) -> J
     if body.match_mode not in ("exact", "regex", "danbooru"):
         raise HTTPException(400, "match_mode 须为 exact / regex / danbooru")
 
-    scores = load_score_json(root, ".aesthetic_scores.json") if body.inject_pony_score else {}
+    scores = load_score_json(rt.storage.aesthetic_scores_file) if body.inject_pony_score else {}
     payload = body
     prog = JobProgress(
         status="running",

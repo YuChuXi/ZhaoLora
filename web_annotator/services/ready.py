@@ -28,14 +28,10 @@ from services.models import (
     ReadyTomlResult,
     WorkDirInfo,
 )
+from services.core.storage import NON_BROWSABLE_DIRS, VIDEO_DIRNAME
 from services.dataset.captions import load_captions
 from services.dataset.runtime import Dataset
-from services.dataset.workdir import (
-    NON_BROWSABLE_DIRS,
-    VIDEO_DIRNAME,
-    WorkDir,
-    count_images,
-)
+from services.dataset.workdir import WorkDir, count_images
 from services.tagging.clean import tag_key
 from services.tagging.stats import count_tags
 
@@ -268,7 +264,7 @@ def subdir_mask_stats(dataset: Dataset, work: WorkDir) -> MaskStats:
         - ``services/ready.py:_build_plan``
     """
     images = work.images()
-    captions = load_captions(work.path) if images else {}
+    captions = load_captions(work.dataset.storage.captions_file(work.path)) if images else {}
     complete = 0
     none = 0
     text_count = 0

@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from services.core.atomic import atomic_write_bytes, atomic_write_text
+from services.core.storage import JsonFile
 from services.core.http import http_session
 from services.core.natural import natural_key
 from services.core.video_scanner import VIDEO_EXTS
@@ -255,7 +256,7 @@ async def regenerate_captions(
 
         for meta_file in sorted(meta_dir.glob("*.json"), key=lambda p: natural_key(p.name)):
             try:
-                raw = json.loads(meta_file.read_text(encoding="utf-8"))
+                raw = JsonFile(meta_file, backup=False).read_json()
             except (json.JSONDecodeError, OSError) as exc:
                 logger.warning("元数据文件不可读, 跳过: %s (%s)", meta_file, exc)
                 continue

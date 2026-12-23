@@ -9,6 +9,13 @@
 ```
 datasets/                         # 任务根（--data-dir）
   .annotator_tasks.json           # 任务清单
+  .annotator_settings.json        # 全局缺省层前端设置
+  .translation_cache.json         # 共享标签翻译缓存
+  .wd14_model.json                # WD14 模型指纹缓存
+  __backup__/                     # 元数据自动备份（按源文件与时间戳归档）
+  __log__/                        # 运行日志
+  __packed__/                     # 归档压缩包与预览
+  .cache/                         # 在线图源缩略图缓存
   peanut_whiskers/                # 单个任务目录
     main/                         # 源图；裁剪 / 蒙版输入
     mask/                         # Alpha 蒙版（与 main 同 stem）
@@ -20,15 +27,38 @@ datasets/                         # 任务根（--data-dir）
     .annotator_settings.json      # 数据集级前端设置（各页输入参数）
     .trash/                       # 回收站
     .annotator_state.json         # 选中态与回收站索引
+    .mask_templates.json          # 蒙板模板
+    .annotator_scoring.json       # 自定义评分项定义
+    .score_results.json           # 评分项结果
+    .semantic_sort_cache.json     # 语义排序缓存
     .aesthetic_scores.json        # 美学分
     aesthetic_report.html         # 美学报告
 ```
 
+## 元数据自动备份
+
+目录与元数据文件名统一由 `services/core/storage.py` 声明，`TaskStorage` /
+`DatasetStorage` 提供按布局派生的路径与 `JsonFile` 对象，业务模块不自行拼接存储常量。
+`JsonFile` 在覆盖已有元数据文件前，把旧版本复制到任务根 `__backup__/` 下：
+
+```
+__backup__/<相对任务根的元数据文件路径>/<YYYYMMDD_HHMMSS_ffffff>.json
+```
+
+例如 `datasets/__backup__/.annotator_settings.json/20261217_151000_123456.json`、
+`datasets/__backup__/peanut_whiskers/.annotator_state.json/20261217_151005_654321.json`。
+每个源文件保留最近 30 份备份，超出后删除最旧版本；内容未变化的写入不产生备份。
+自动备份覆盖任务清单、前后端设置、标注状态、蒙板模板、自定义评分项、翻译缓存与
+WD14 模型指纹；评分结果、排序缓存、描述文件、逐图裁剪记录与在线来源元数据属于
+可重建数据或批量数据，不进入自动备份。
+
 ## 保留目录名
 
-下列名称不会被当作部位输出目录：
+任务根保留目录（不得作为任务名）：`__backup__`、`__packed__`、`__log__`、`.cache`。
 
-`main`、`mask`、`crops`、`aesthetic_report`、`.trash`、`.thumbs`、`.thumbnails`、`__pycache__`
+数据集内保留目录（不会被当作部位输出目录）：
+`main`、`mask`、`crops`、`aesthetic_report`、`.trash`、`.crops`、`.wd14_meta`、
+`.thumbnails`、`.video_cache`、`.video_covers`、`__pycache__`。
 
 ## 路径在界面中的含义
 

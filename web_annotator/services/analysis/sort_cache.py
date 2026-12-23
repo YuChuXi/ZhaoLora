@@ -16,16 +16,12 @@ Callers:
 
 from __future__ import annotations
 
-import json
 import time
-from pathlib import Path
 
-from services.core.atomic import atomic_write_text
+from services.core.storage import JsonFile
 
 # 每个数据集最多保留的排序结果次数
 MAX_ENTRIES = 20
-# 缓存文件名 (置于数据集根目录)
-CACHE_FILENAME = ".semantic_sort_cache.json"
 # 磁盘格式版本; 不匹配时视为旧缓存, 重建
 _VERSION = 1
 
@@ -41,16 +37,16 @@ class SemanticSortCache:
     每次写入即原子持久化，重启后由 ``_load`` 恢复。
     """
 
-    def __init__(self, path: Path) -> None:
-        """绑定缓存文件路径并从磁盘加载已有结果.
+    def __init__(self, file: JsonFile) -> None:
+        """绑定缓存文件并从磁盘加载已有结果.
 
         Args:
-            path (Path): 缓存文件路径 (数据集根目录下).
+            file (JsonFile): 数据集级缓存文件 ``.semantic_sort_cache.json``.
 
         Callers:
-            - ``services/dataset/runtime.py:DatasetRegistry.ensure``
+            - ``services/dataset/runtime.py:Dataset.open``
         """
-        self._path = Path(path)
+        self._file = file
         self._entries: dict[str, _Entry] = {}
         self._recent: list[str] = []
         self._load()
@@ -64,9 +60,9 @@ class SemanticSortCache:
         Callers:
             - ``services/analysis/sort_cache.py:SemanticSortCache.__init__``
         """
-        if not self._path.is_file():
+        if not self._file.exists():
             return
-        raw = json.loads(self._path.read_text(encoding="utf-8"))
+        raw = self._file.read_json()
         if not isinstance(raw, dict) or raw.get("version") != _VERSION:
             return
         entries = raw.get("entries")
@@ -93,7 +89,7 @@ class SemanticSortCache:
             },
             "recent": self._recent,
         }
-        atomic_write_text(self._path, json.dumps(payload, ensure_ascii=False))
+        self._file.write_json(payload, indent=None)
 
     @staticmethod
     def _coerce(entry: object) -> _Entry | None:

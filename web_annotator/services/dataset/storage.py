@@ -5,8 +5,8 @@
 蒙版、裁剪输出、回收站、缩略图、WD14 缓存、训练缓存、裁剪记录、视频、
 视频缓存、数据集元数据与根目录文件分别统计. 训练缓存指训练框架写在图像目录
 内的 ``cache/<模型名>/`` 与 ``latents_cache/``, 与图像素材分离并计入可清理.
-任务根层把归档、运行日志、在线图源缩略图缓存、任务根文件与数据集分开统计,
-未登记目录同样列出.
+任务根层把归档、运行日志、在线图源缩略图缓存、元数据备份、任务根文件与数据集
+分开统计, 未登记目录同样列出.
 
 Callers:
     - ``routes/storage.py:`` : 全局存储扫描长任务.
@@ -21,11 +21,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from services.core.natural import natural_key
-from services.dataset.workdir import (
+from services.core.storage import (
+    AESTHETIC_REPORT_DIRNAME,
+    AESTHETIC_REPORT_FILENAME,
+    BACKUP_DIRNAME,
     CROP_META_DIRNAME,
-    IMAGE_EXTS,
+    CROPS_DIRNAME,
     LOG_DIRNAME,
-    PACKED_DIR,
+    MASK_DIRNAME,
+    PACKED_DIRNAME,
     TASK_CACHE_DIRNAME,
     THUMBS_DIRNAME,
     TRASH_DIRNAME,
@@ -33,13 +37,11 @@ from services.dataset.workdir import (
     VIDEO_COVER_DIRNAME,
     VIDEO_DIRNAME,
     WD14_META_DIRNAME,
+    DatasetStorage as DatasetStorageLayout,
+    TaskStorage,
 )
+from services.dataset.workdir import IMAGE_EXTS
 from services.models.storage import DatasetStorage, StorageCategory, StorageItem, StorageReport
-
-_MASK_DIRNAME = "mask"
-_CROPS_DIRNAME = "crops"
-_REPORT_DIRNAME = "aesthetic_report"
-_REPORT_FILE = "aesthetic_report.html"
 
 # 训练框架写在图像目录内的缓存: diffusion-pipe 为 ``cache/<模型名>/``,
 # sd-scripts 的磁盘 latent 缓存目录为 ``latents_cache/``
@@ -51,8 +53,8 @@ _IMAGES: tuple[str, str] = ("images", "图像目录")
 
 # 数据集内部固定目录到类别的映射
 _FIXED_DIRS: dict[str, tuple[str, str]] = {
-    _MASK_DIRNAME: ("mask", "蒙版"),
-    _CROPS_DIRNAME: ("crops", "裁剪输出"),
+    MASK_DIRNAME: ("mask", "蒙版"),
+    CROPS_DIRNAME: ("crops", "裁剪输出"),
     CROP_META_DIRNAME: ("crop_meta", "裁剪记录"),
     TRASH_DIRNAME: ("trash", "回收站"),
     THUMBS_DIRNAME: ("thumbnails", "缩略图缓存"),
@@ -79,11 +81,12 @@ _CATEGORY_ORDER = (
 )
 
 # 任务根保留项的展示顺序与名称
-_RESERVED_ORDER = ("packed", "logs", "cache", "root_files", "other")
+_RESERVED_ORDER = ("packed", "logs", "cache", "backup", "root_files", "other")
 _RESERVED_LABELS: dict[str, str] = {
     "packed": "归档",
     "logs": "运行日志",
     "cache": "在线缩略图缓存",
+    "backup": "元数据备份",
     "root_files": "任务根文件",
     "other": "其他",
 }
@@ -299,10 +302,10 @@ def _classify_root_entry(entry: os.DirEntry[str]) -> tuple[str, str, str | None]
             return (*fixed, None)
         if name == WD14_META_DIRNAME:
             return ("wd14", "WD14 缓存", None)
-        if name.startswith(".") or name in ("__pycache__", _REPORT_DIRNAME):
+        if name.startswith(".") or name in ("__pycache__", AESTHETIC_REPORT_DIRNAME):
             return ("other", "其他", None)
         return (*_IMAGES, name)
-    if name.startswith(".") or name == _REPORT_FILE:
+    if name.startswith(".") or name == AESTHETIC_REPORT_FILENAME:
         return ("meta", "数据集元数据", None)
     if Path(name).suffix.lower() in IMAGE_EXTS:
         return (*_IMAGES, "(根目录)")
@@ -324,12 +327,11 @@ def _category_sort_key(key: str) -> int:
     return _CATEGORY_ORDER.index(key) if key in _CATEGORY_ORDER else len(_CATEGORY_ORDER)
 
 
-def measure_dataset(name: str, root: Path, registered: bool) -> DatasetStorage:
+def measure_dataset(storage: DatasetStorageLayout, registered: bool) -> DatasetStorage:
     """统计单个数据集根下各类别的占用.
 
     Args:
-        name (str): 数据集目录名.
-        root (Path): 数据集根目录.
+        storage (DatasetStorageLayout): 数据集存储视图.
         registered (bool): 是否已在任务清单中登记.
 
     Returns:
@@ -341,6 +343,8 @@ def measure_dataset(name: str, root: Path, registered: bool) -> DatasetStorage:
     Callers:
         - ``services/dataset/storage.py:scan_storage``
     """
+    name = storage.name
+    root = storage.root
     buckets: dict[str, _Usage] = {}
     items: dict[str, dict[str, _Usage]] = {}
     labels: dict[str, str] = {}
@@ -409,7 +413,7 @@ def measure_dataset(name: str, root: Path, registered: bool) -> DatasetStorage:
 
 
 def scan_storage(
-    root: Path,
+    storage: TaskStorage,
     registered_names: set[str],
     *,
     progress: Callable[[str, int, int], None] | None = None,
@@ -421,7 +425,7 @@ def scan_storage(
     任务根文件与隐藏杂项归入保留项. 每开始一个数据集调用一次 ``progress``.
 
     Args:
-        root (Path): 任务根目录.
+        storage (TaskStorage): 任务根存储视图.
         registered_names (set[str]): 任务清单中已登记的数据集名.
         progress (Callable[[str, int, int], None] | None): 进度回调
             ``(当前数据集名, 已完成数, 总数)``.
@@ -436,19 +440,21 @@ def scan_storage(
     Callers:
         - ``routes/storage.py:scan``
     """
-    root = root.resolve()
+    root = storage.root
     reserved_usage: dict[str, _Usage] = {}
     dataset_entries: list[os.DirEntry[str]] = []
     with os.scandir(root) as iterator:
         entries = sorted(iterator, key=lambda entry: natural_key(entry.name))
     for entry in entries:
         name = entry.name
-        if _is_directory(entry) and name == PACKED_DIR:
+        if _is_directory(entry) and name == PACKED_DIRNAME:
             key = "packed"
         elif _is_directory(entry) and name == LOG_DIRNAME:
             key = "logs"
         elif _is_directory(entry) and name == TASK_CACHE_DIRNAME:
             key = "cache"
+        elif _is_directory(entry) and name == BACKUP_DIRNAME:
+            key = "backup"
         elif _is_directory(entry) and not name.startswith("."):
             dataset_entries.append(entry)
             continue
@@ -466,7 +472,7 @@ def scan_storage(
         if cancelled is not None and cancelled():
             break
         datasets.append(
-            measure_dataset(entry.name, Path(entry.path), entry.name in registered_names)
+            measure_dataset(storage.dataset(entry.name), entry.name in registered_names)
         )
         if progress is not None:
             progress(entry.name, index + 1, total)

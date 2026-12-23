@@ -616,6 +616,7 @@ async def run_caption(
         - ``routes/caption.py:start``
     """
     root = works[0].dataset.root
+    storage = works[0].dataset.storage
     items = [p for work in works for p in work.image_files()]
     if paths is not None:
         items = [p for p in items if p.relative_to(root).as_posix() in paths]
@@ -646,7 +647,10 @@ async def run_caption(
             on_update()
         return CaptionResult(dirs=dir_names)
 
-    stores = {work.path: load_captions(work.path) for work in works}
+    stores = {
+        work.path: load_captions(storage.captions_file(work.path))
+        for work in works
+    }
     if force:
         cleared = 0
         touched: set[Path] = set()
@@ -655,7 +659,7 @@ async def run_caption(
                 cleared += 1
                 touched.add(src.parent)
         for parent in touched:
-            write_captions(parent, stores[parent])
+            write_captions(storage.captions_file(parent), stores[parent])
         _log(progress, f"已清除 {cleared} 张图片的已有描述")
         if on_update:
             on_update()
@@ -772,7 +776,7 @@ async def run_caption(
             else:
                 store = stores[src.parent]
                 store[src.name] = captions
-                write_captions(src.parent, store)
+                write_captions(storage.captions_file(src.parent), store)
                 progress.done += 1
                 progress.ok += 1
                 _log(progress, f"[{progress.done}/{progress.total}] 完成: {rel}")

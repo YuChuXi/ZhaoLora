@@ -236,7 +236,7 @@ def get_templates(ds: DatasetDep) -> TemplatesPayload:
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx``
     """
-    return TemplatesPayload(templates=[TemplateItem(**t) for t in load_templates(ds.root)])
+    return TemplatesPayload(templates=[TemplateItem(**t) for t in load_templates(ds.storage)])
 
 
 @router.put("/templates", response_model=TemplatesPayload)
@@ -256,6 +256,6 @@ def set_templates(ds: DatasetDep, body: TemplatesPayload) -> TemplatesPayload:
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx``
     """
-    save_templates(ds.root, [t.model_dump() for t in body.templates])
+    save_templates(ds.storage, [t.model_dump() for t in body.templates])
     logger.info("数据集 %s 全量覆盖 %d 个蒙版模板", ds.name, len(body.templates))
     return body

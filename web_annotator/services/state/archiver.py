@@ -18,7 +18,7 @@ from py7zr.callbacks import ExtractCallback
 
 from services.core.atomic import atomic_write_bytes
 from services.core.natural import natural_key
-from services.dataset.workdir import PACKED_DIR
+from services.core.storage import THUMBS_DIRNAME, TaskStorage
 from services.models import JobSnapshot
 from services.models.archive import ArchivedTask
 
@@ -102,21 +102,19 @@ def _should_exclude(p: Path, task_dir: Path) -> bool:
         - ``services/state/archiver.py:archive_task``
     """
     parts = p.relative_to(task_dir).parts
-    if ".thumbnails" in parts:
+    if THUMBS_DIRNAME in parts:
         return True
     return p.suffix in (".npz", ".npy")
 
 
 def archive_task(
     dataset: "Dataset",
-    task_root: Path,
     emit: Callable[[JobSnapshot], None],
 ) -> ArchivedTask:
     """归档任务: 选取预览 → 清理缓存 → 压缩 → 校验 → 删除目录.
 
     Args:
         dataset (Dataset): 待归档的数据集对象.
-        task_root: 任务根目录(所有任务的父目录).
         emit: JobManager 进度回调.
 
     Returns:
@@ -131,7 +129,7 @@ def archive_task(
     name = dataset.name
     task_dir = dataset.root
     thumbnailer = dataset.thumbnailer
-    packed_dir = task_root / PACKED_DIR
+    packed_dir = dataset.storage.task.packed_dir
     packed_dir.mkdir(parents=True, exist_ok=True)
     base = _archive_base(name)
     archive_path = packed_dir / f"{base}.7z"
@@ -210,14 +208,14 @@ def archive_task(
 
 def restore_task(
     archive_path: Path,
-    task_root: Path,
+    storage: TaskStorage,
     emit: Callable[[JobSnapshot], None],
 ) -> None:
     """解压归档到任务根目录.
 
     Args:
         archive_path: 归档文件绝对路径.
-        task_root: 任务根目录(解压目标).
+        storage: 任务根存储视图(解压目标为其根目录).
         emit: JobManager 进度回调.
 
     Callers:
@@ -230,7 +228,7 @@ def restore_task(
     with py7zr.SevenZipFile(archive_path, "r") as archive:
         names = archive.namelist()
         total = len(names)
-        archive.extractall(path=task_root, callback=_ExtractReporter(total, "", emit))
+        archive.extractall(path=storage.root, callback=_ExtractReporter(total, "", emit))
 
     emit(JobSnapshot(
         status="done", kind="archive", dataset="",

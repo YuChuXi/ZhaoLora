@@ -5,7 +5,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -19,8 +18,9 @@ from PIL import Image
 from services.core.atomic import atomic_write_bytes, atomic_write_text
 from services.core.device import register_model
 from services.core.jobs import JobProgress
+from services.core.storage import WD14_META_DIRNAME, task_storage_from_env
 from services.dataset.sidecar import SidecarSource, register_sidecar
-from services.dataset.workdir import WD14_META_DIRNAME, WorkDir
+from services.dataset.workdir import WorkDir
 from services.online_sources.framework.utils import _GENDER_TAGS
 
 if TYPE_CHECKING:
@@ -39,13 +39,6 @@ WD14_CSV = WD14_ONNX.with_suffix(".csv")
 
 # 把推理缓存登记为本地源: 产物随图片移入回收站/恢复/取消下载同步处理
 register_sidecar(SidecarSource("wd14", WD14_META_DIRNAME))
-
-# 模型指纹缓存文件(任务根下, 与翻译缓存同级): 权重与标签表的 size/mtime 命中时
-# 直接复用已算出的内容哈希, 避免每次进程启动重读整个权重文件
-_DATA_ROOT = Path(
-    os.environ.get("ANNOTATOR_DATA_DIR", "").strip() or _REPO_ROOT / "datasets"
-)
-_FINGERPRINT_CACHE = _DATA_ROOT / ".wd14_model.json"
 
 # 标签表 category 取值到标签类型的映射; 未登记的取值在加载时直接报错
 _CATEGORY_NAMES = {"0": "general", "4": "character", "9": "rating"}
@@ -329,8 +322,9 @@ def _model_fingerprint(onnx_path: Path, csv_path: Path) -> str:
             "mtime_ns": csv_path.stat().st_mtime_ns,
         },
     }
-    if _FINGERPRINT_CACHE.is_file():
-        cached = json.loads(_FINGERPRINT_CACHE.read_text(encoding="utf-8"))
+    cache_file = task_storage_from_env().wd14_model_file
+    if cache_file.exists():
+        cached = cache_file.read_json()
         if cached.get("files") == files:
             return str(cached["fingerprint"])
     digest = hashlib.sha256()
@@ -339,11 +333,7 @@ def _model_fingerprint(onnx_path: Path, csv_path: Path) -> str:
             for chunk in iter(lambda: f.read(8 << 20), b""):
                 digest.update(chunk)
     fingerprint = digest.hexdigest()[:16]
-    _FINGERPRINT_CACHE.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(
-        _FINGERPRINT_CACHE,
-        json.dumps({"files": files, "fingerprint": fingerprint}, indent=2) + "\n",
-    )
+    cache_file.write_json({"files": files, "fingerprint": fingerprint}, indent=2)
     return fingerprint
 
 

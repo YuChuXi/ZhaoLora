@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from routes.deps import jobs, registry
+from services.core.storage import AESTHETIC_REPORT_FILENAME
 from services.dataset.runtime import Dataset
 from services.models import (
     JobSubmitResponse,
@@ -23,7 +24,7 @@ from services.models import (
     SetTriggerWordBody,
 )
 from services.core.natural import natural_key
-from services.dataset.workdir import PACKED_DIR, WorkImage
+from services.dataset.workdir import WorkImage
 from services.state.archiver import archive_task, restore_task
 from services.state.tasks import TaskStore, validate_task_name
 
@@ -125,7 +126,7 @@ async def list_tasks(
             images = rt.work_dir("main").images()
             previews = await _preview_hashes(rt, images, 4)
             image_count = rt.image_count()
-            report_ready = (rt.root / "aesthetic_report.html").is_file()
+            report_ready = (rt.root / AESTHETIC_REPORT_FILENAME).is_file()
         items.append(
             TaskCard(
                 name=name,
@@ -438,7 +439,7 @@ async def archive_task_route(request: Request, name: str) -> JobSubmitResponse:
         Callers:
             - ``services/core/jobs.py:JobManager._execute``
         """
-        meta = archive_task(rt, store.root, emit)
+        meta = archive_task(rt, emit)
         store.set_archived(
             name,
             archived_at=meta.archived_at,
@@ -482,7 +483,7 @@ async def restore_task_route(request: Request, base: str) -> JobSubmitResponse:
     if item is None:
         raise HTTPException(404, f"归档不存在: {base}")
     task_name, entry = item
-    archive_path = store.root / PACKED_DIR / f"{entry.archive_base}.7z"
+    archive_path = store.storage.packed_dir / f"{entry.archive_base}.7z"
     if not archive_path.is_file():
         raise HTTPException(404, "归档文件缺失")
 
@@ -498,7 +499,7 @@ async def restore_task_route(request: Request, base: str) -> JobSubmitResponse:
         Callers:
             - ``services/core/jobs.py:JobManager._execute``
         """
-        restore_task(archive_path, store.root, emit)
+        restore_task(archive_path, store.storage, emit)
         store.clear_archived(task_name)
 
     job_id = await jobs(request).submit(
@@ -523,7 +524,7 @@ def serve_archive_preview(request: Request, base: str, filename: str) -> FileRes
         - ``frontend/src/pages/index/TaskBoard.tsx``
     """
     store = _store(request)
-    f = store.root / PACKED_DIR / f"{base}.previews" / filename
+    f = store.storage.packed_dir / f"{base}.previews" / filename
     if not f.is_file():
         raise HTTPException(404, "预览不存在")
     return FileResponse(f, media_type="image/avif")

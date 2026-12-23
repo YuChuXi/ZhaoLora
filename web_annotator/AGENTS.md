@@ -125,6 +125,24 @@ SQLAlchemy 异步 ORM（`sqlite+aiosqlite`）维护，表含 `key` / `ctype` / `
 - 引擎由装配方（`server.py:lifespan`）创建并在关闭时 `await db.close()`。
 - 会话按操作从 `db.sessions()` 取得，写操作由业务自身串行化，禁止跨请求共享会话。
 
+### 2.8 存储布局与元数据备份 —— `services/core/storage.py`
+
+任务根与数据集根的目录名、保留目录集合与元数据文件名统一在 `services/core/storage.py`
+声明；`TaskStorage`（装配于 `server.py:lifespan`，挂载到 `app.state.storage`）与
+`DatasetStorage`（由 `Dataset.storage` 持有）提供按布局派生的路径与 `JsonFile` 对象，
+业务模块不得自行定义存储常量或拼接元数据路径。
+
+- 元数据文件统一经 `JsonFile` 读取与原子写入；请求体与响应模型仍使用 Pydantic。
+- `JsonFile` 在覆盖已有元数据文件前自动将旧版本归档到任务根 `__backup__/`：
+  `__backup__/<元数据相对任务根路径>/<YYYYMMDD_HHMMSS_ffffff><后缀>`，每个源文件保留最近
+  `BACKUP_KEEP` 份；内容未变化时跳过写入与备份。备份策略在 `TaskStorage` /
+  `DatasetStorage` 的文件属性中集中声明：配置与状态元数据启用备份，评分结果、排序缓存、
+  描述文件、逐图裁剪记录、在线来源元数据与视频缓存不备份。
+- `__backup__`、`__packed__`、`__log__` 为任务根保留目录，不得登记为任务名；存储统计
+  （`services/dataset/storage.py`）将其作为任务根保留类别统计。
+- 新增目录或元数据文件时先在此模块登记常量与布局属性，再由业务模块通过存储视图访问；
+  禁止在业务模块中重复定义文件名常量或直接调用 `atomic_write_text` 写入元数据。
+
 ## 3. 前端统一架构
 
 所有业务页是一个 React 单页应用，源码在 `frontend/src/`，构建产物在 `frontend/dist/`

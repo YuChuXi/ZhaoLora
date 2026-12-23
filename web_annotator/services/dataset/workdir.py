@@ -1,17 +1,8 @@
 """
-数据集目录约定.
+工作目录对象与相对路径解析.
 
---data-dir datasets/xxx 对应:
-
-  datasets/xxx/
-    main/     # 源图(筛选 / 绘制 / 裁剪输入)
-    mask/     # alpha mask
-    video/    # 视频存放(切帧来源, 保存帧写入 main)
-    head/     # 部位裁剪输出(文件名与 main 同 stem)
-    foot/
-    ...       # 其它部位目录按选区名称自动创建
-
-保留目录名不会被当成部位输出目录.
+目录布局与元数据文件名统一由 ``services/core/storage.py`` 声明; 本模块仅
+负责工作目录内的图片扫描、旁路文件聚合与路径边界校验.
 """
 
 from __future__ import annotations
@@ -29,63 +20,6 @@ if TYPE_CHECKING:
 
 # 可浏览的图像后缀; 工作目录内的扫描与计数均以此为准
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"})
-
-# 任务根(ANNOTATOR_DATA_DIR, 如 datasets/)层的系统保留目录名; 任务名即任务根下
-# 的一级目录名, 不得与之冲突
-PACKED_DIR = "__packed__"   # 归档压缩包与预览(services/state/archiver)
-LOG_DIRNAME = "__log__"     # 运行日志(server)
-TASK_CACHE_DIRNAME = ".cache"  # 在线图源缩略图缓存(server 装配)
-TASK_ROOT_RESERVED = frozenset({PACKED_DIR, LOG_DIRNAME})
-
-# 每图裁剪输出记录目录名(datasets/xxx/.crops/{stem}.json, routes/crop.py 读写)
-CROP_META_DIRNAME = ".crops"
-
-# WD14 推理缓存目录名(datasets/xxx/{子目录}/.wd14_meta/{模型指纹}/{stem}.npy);
-# 缓存整条输出概率向量, 随图片所在工作子目录存放(与 .{来源}_meta 同级),
-# 数据集根不出现缓存目录; 指纹由权重与标签表内容共同决定, 模型变化即换目录
-WD14_META_DIRNAME = ".wd14_meta"
-
-# 回收站目录名(数据集根下, services/state/annotator.py 读写)
-TRASH_DIRNAME = ".trash"
-
-# 缩略图缓存目录名(数据集根下, services/core/thumbnailer.py 读写)
-THUMBS_DIRNAME = ".thumbnails"
-
-# 视频目录名(数据集根下, 可为指向外部存储的符号链接)
-VIDEO_DIRNAME = "video"
-
-# 位流帧类型分析缓存目录名(数据集根下, services/core/video_frame.py 读写)
-VIDEO_CACHE_DIRNAME = ".video_cache"
-
-# 视频封面缓存目录名(数据集根下, services/core/video_scanner.py 读写)
-VIDEO_COVER_DIRNAME = ".video_covers"
-
-# 数据集根(datasets/xxx)内部的保留目录名: 不会被当成工作子目录或部位输出目录
-RESERVED_DIR_NAMES = frozenset({
-    "main",
-    "mask",
-    "crops",              # 未命名选区的存放目录
-    "aesthetic_report",   # 美学报告
-    "__pycache__",
-    CROP_META_DIRNAME,
-    WD14_META_DIRNAME,
-    TRASH_DIRNAME,
-    THUMBS_DIRNAME,
-    VIDEO_CACHE_DIRNAME,
-    VIDEO_COVER_DIRNAME,
-})
-
-# 目录级自然语言描述文件名(datasets/xxx/{子目录}/captions.json); 键为图片文件名,
-# 值为描述列表, 由 diffusion-pipe 直接作为目录级 caption 读取
-CAPTIONS_JSON_FILE = "captions.json"
-
-# 数据集级前端设置文件名(datasets/xxx/.annotator_settings.json)与全局缺省层
-# 文件名(datasets/.annotator_settings.json); 各业务页的输入参数按页面/组件名
-# 分键持久化, 由 routes/settings.py 读写
-SETTINGS_FILENAME = ".annotator_settings.json"
-
-# 保留目录中不含可浏览图片的(蒙版/报告/缓存/回收站); 派生自 RESERVED_DIR_NAMES
-NON_BROWSABLE_DIRS = RESERVED_DIR_NAMES - {"main", "crops"}
 
 
 def resolve_under(root: Path, rel: str) -> Path:

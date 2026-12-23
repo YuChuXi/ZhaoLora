@@ -12,19 +12,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
-from services.dataset.workdir import (
-    CROP_META_DIRNAME,
+from services.core.natural import natural_key
+from services.core.storage import (
     NON_BROWSABLE_DIRS,
     RESERVED_DIR_NAMES,
-    TRASH_DIRNAME,
     VIDEO_DIRNAME,
-    WorkDir,
-    count_images,
+    DatasetStorage,
+    TaskStorage,
 )
-from services.core.natural import natural_key
+from services.dataset.workdir import WorkDir, count_images
 from services.state.annotator import StateManager
 from services.core.thumbnailer import Thumbnailer
-from services.analysis.sort_cache import CACHE_FILENAME, SemanticSortCache
+from services.analysis.sort_cache import SemanticSortCache
 
 if TYPE_CHECKING:
     from services.core.jobs import JobManager
@@ -41,8 +40,7 @@ class Dataset:
     本对象, 不再各自拼路径或传递目录名.
 
     Attributes:
-        name (str): 任务名(即数据集根目录名).
-        root (Path): 数据集根目录.
+        storage (DatasetStorage): 数据集存储视图(根目录、保留目录与元数据文件).
         thumbnailer (Thumbnailer): 缩略图管理器.
         state_manager (StateManager): 标注选中与回收站状态.
         sort_cache (SemanticSortCache): 语义排序缓存.
@@ -54,21 +52,37 @@ class Dataset:
         - ``routes/deps.py:DatasetDep``
     """
 
-    name: str
-    root: Path
+    storage: DatasetStorage
     thumbnailer: Thumbnailer
     state_manager: StateManager
     sort_cache: SemanticSortCache
     color_index: ColorIndex | None = None
     settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    @property
+    def name(self) -> str:
+        """任务名(即数据集根目录名).
+
+        Returns:
+            str: 数据集名.
+        """
+        return self.storage.name
+
+    @property
+    def root(self) -> Path:
+        """数据集根目录.
+
+        Returns:
+            Path: 数据集根的绝对路径.
+        """
+        return self.storage.root
+
     @classmethod
-    def open(cls, name: str, root: Path, thumbnail_size: int) -> "Dataset":
+    def open(cls, storage: DatasetStorage, thumbnail_size: int) -> "Dataset":
         """打开数据集, 确保 ``main/`` 与 ``mask/`` 存在.
 
         Args:
-            name (str): 任务名.
-            root (Path): 数据集根目录.
+            storage (DatasetStorage): 数据集存储视图.
             thumbnail_size (int): 缩略图长边尺寸.
 
         Returns:
@@ -80,27 +94,17 @@ class Dataset:
         Callers:
             - ``services/dataset/runtime.py:DatasetRegistry.ensure``
         """
-        root = root.resolve()
+        root = storage.root
         if not root.is_dir():
             raise FileNotFoundError(f"目录不存在: {root}")
-        (root / "main").mkdir(parents=True, exist_ok=True)
-        (root / "mask").mkdir(parents=True, exist_ok=True)
+        storage.main_dir.mkdir(parents=True, exist_ok=True)
+        storage.mask_dir.mkdir(parents=True, exist_ok=True)
         return cls(
-            name=name,
-            root=root,
-            thumbnailer=Thumbnailer(root, size=thumbnail_size, meta_dir=root),
-            state_manager=StateManager(root, meta_dir=root),
-            sort_cache=SemanticSortCache(root / CACHE_FILENAME),
+            storage=storage,
+            thumbnailer=Thumbnailer(storage, size=thumbnail_size),
+            state_manager=StateManager(storage),
+            sort_cache=SemanticSortCache(storage.sort_cache_file),
         )
-
-    @property
-    def task_root(self) -> Path:
-        """任务根目录(全局缺省层所在处).
-
-        Returns:
-            Path: 数据集根的父目录, 如 ``datasets``.
-        """
-        return self.root.parent
 
     @property
     def main_dir(self) -> Path:
@@ -109,7 +113,7 @@ class Dataset:
         Returns:
             Path: ``root/main``.
         """
-        return self.root / "main"
+        return self.storage.main_dir
 
     @property
     def mask_dir(self) -> Path:
@@ -118,7 +122,7 @@ class Dataset:
         Returns:
             Path: ``root/mask``.
         """
-        return self.root / "mask"
+        return self.storage.mask_dir
 
     @property
     def video_dir(self) -> Path:
@@ -127,7 +131,7 @@ class Dataset:
         Returns:
             Path: ``root/video``; 可为指向外部存储的符号链接.
         """
-        return self.root / VIDEO_DIRNAME
+        return self.storage.video_dir
 
     @property
     def crops_dir(self) -> Path:
@@ -136,7 +140,7 @@ class Dataset:
         Returns:
             Path: ``root/crops``.
         """
-        return self.root / "crops"
+        return self.storage.crops_dir
 
     @property
     def crop_meta_dir(self) -> Path:
@@ -145,7 +149,7 @@ class Dataset:
         Returns:
             Path: ``root/.crops``.
         """
-        return self.root / CROP_META_DIRNAME
+        return self.storage.crop_meta_dir
 
     @property
     def trash_dir(self) -> Path:
@@ -154,7 +158,7 @@ class Dataset:
         Returns:
             Path: ``root/.trash``.
         """
-        return self.root / TRASH_DIRNAME
+        return self.storage.trash_dir
 
     def work_dirs(self) -> list[WorkDir]:
         """列出含图片的一级工作子目录, ``main`` 置顶.
@@ -348,7 +352,7 @@ class DatasetRegistry:
         - ``routes/tasks.py:`` 预览等经 ``ensure`` 访问
     """
 
-    task_root: Path
+    storage: TaskStorage
     thumbnail_size: int = 1280
     job_manager: JobManager | None = None
     by_name: dict[str, Dataset] = field(default_factory=dict)
@@ -400,7 +404,7 @@ class DatasetRegistry:
             existing = self.by_name.get(name)
             if existing is not None:
                 return existing
-            dataset = Dataset.open(name, self.task_root / name, self.thumbnail_size)
+            dataset = Dataset.open(self.storage.dataset(name), self.thumbnail_size)
             self.by_name[name] = dataset
             if self.job_manager is not None:
                 await _submit_thumb_fill(self.job_manager, name, dataset.thumbnailer)

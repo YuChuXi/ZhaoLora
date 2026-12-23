@@ -15,9 +15,8 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from services.core.atomic import atomic_save_image
-from services.dataset.workdir import NON_BROWSABLE_DIRS
+from services.core.storage import NON_BROWSABLE_DIRS, DatasetStorage
 
-THUMB_DIRNAME = ".thumbnails"
 DEFAULT_SIZE = 1280  # 长边像素(与 server --thumbnail-size 默认一致)
 DEFAULT_QUALITY = 50  # AVIF 质量 (0-100)
 
@@ -73,25 +72,22 @@ class Thumbnailer:
 
     def __init__(
         self,
-        data_dir: Path,
+        storage: DatasetStorage,
         size: int = DEFAULT_SIZE,
         quality: int = DEFAULT_QUALITY,
-        *,
-        meta_dir: Path | None = None,
     ) -> None:
-        """绑定缩略图目录与生成参数. 
+        """绑定数据集存储与生成参数.
 
         Args:
-            data_dir: 数据集根目录. 
-            size: 缩略图长边像素数. 
-            quality: AVIF 质量参数 (0-100). 
-            meta_dir: 缩略图缓存目录；默认与 ``data_dir`` 相同. 
+            storage (DatasetStorage): 数据集存储视图, 缩略图缓存置于其 ``.thumbnails/``.
+            size (int): 缩略图长边像素数.
+            quality (int): AVIF 质量参数 (0-100).
 
         Callers:
-            - ``services/dataset/runtime.py:DatasetRegistry.ensure``
+            - ``services/dataset/runtime.py:Dataset.open``
         """
-        self.data_dir = data_dir
-        self.thumb_dir = (meta_dir or data_dir) / THUMB_DIRNAME
+        self.data_dir = storage.root
+        self.thumb_dir = storage.thumbs_dir
         self.size = int(size)
         self.quality = quality
         self.thumb_dir.mkdir(parents=True, exist_ok=True)

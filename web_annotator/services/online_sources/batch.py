@@ -16,7 +16,7 @@ from typing import Any
 
 from services.core.http import run_isolated
 from services.core.jobs import EmitFn, JobProgress
-from services.dataset.workdir import VIDEO_DIRNAME
+from services.core.storage import VIDEO_DIRNAME
 from services.online_sources.framework.base import get_source
 from services.online_sources.framework.media import download_post, local_rel_path
 from services.online_sources.framework.utils import is_downloaded

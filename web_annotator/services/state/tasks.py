@@ -11,17 +11,14 @@ Callers:
 
 from __future__ import annotations
 
-import json
 import threading
 import time
-from pathlib import Path
 
-from services.core.atomic import atomic_write_text, locked
+from services.core.atomic import locked
 from services.core.natural import natural_key
-from services.dataset.workdir import TASK_ROOT_RESERVED
+from services.core.storage import TASK_ROOT_RESERVED, TaskStorage
 from services.models import TaskEntry, TaskInfo, TaskListFile
 
-TASKS_FILE = ".annotator_tasks.json"
 # 任务名即任务根目录名, 仅限制文件系统保留符号与控制字符; 中文、空格、括号、
 # 连字符等其余字符放行. 前端 URL 统一 encodeURIComponent, TOML 以引号字符串
 # 写出, 均不受字符集影响
@@ -74,20 +71,20 @@ class TaskStore:
         - ``routes/meta.py:list_datasets``
     """
 
-    def __init__(self, root: Path) -> None:
-        """绑定任务根目录.
+    def __init__(self, storage: TaskStorage) -> None:
+        """绑定任务根存储.
 
         Args:
-            root (Path): 任务根目录, 清单文件位于其下的 ``.annotator_tasks.json``.
+            storage (TaskStorage): 任务根存储视图, 清单文件位于其 ``.annotator_tasks.json``.
 
         Returns:
             None
 
         Callers:
-            - ``server.py:main``
+            - ``server.py:lifespan``
         """
-        self.root = root.resolve()
-        self.path = self.root / TASKS_FILE
+        self.storage = storage
+        self.root = storage.root
         self._lock = threading.Lock()
         self.tasks = self._load()
 
@@ -105,13 +102,13 @@ class TaskStore:
         Callers:
             - ``services/state/tasks.py:TaskStore.__init__``
         """
-        if not self.path.is_file():
+        data = self.storage.tasks_file.read_model(TaskListFile)
+        if data is None:
             return {}
-        data = TaskListFile.model_validate(json.loads(self.path.read_text(encoding="utf-8")))
         return {e.name: e for e in data.tasks}
 
     def _write(self) -> None:
-        """把内存中的任务清单原子写入磁盘 (临时文件 + 原子替换).
+        """把内存中的任务清单原子写入磁盘并自动归档旧版本.
 
         Returns:
             None
@@ -127,9 +124,7 @@ class TaskStore:
             - ``services/state/tasks.py:TaskStore.set_note``
             - ``services/state/tasks.py:TaskStore.set_trigger_word``
         """
-        self.root.mkdir(parents=True, exist_ok=True)
-        text = TaskListFile(tasks=list(self.tasks.values())).model_dump_json(indent=2) + "\n"
-        atomic_write_text(self.path, text)
+        self.storage.tasks_file.write_model(TaskListFile(tasks=list(self.tasks.values())))
 
     @locked
     def list_entries(self) -> list[TaskInfo]:
@@ -182,13 +177,10 @@ class TaskStore:
         name = validate_task_name(name)
         if name in self.tasks:
             raise ValueError(f"任务已存在: {name}")
-        task_root = self.root / name
-        main = task_root / "main"
-        mask = task_root / "mask"
-        if not main.is_dir():
-            main.mkdir(parents=True, exist_ok=True)
-        if not mask.is_dir():
-            mask.mkdir(parents=True, exist_ok=True)
+        dataset = self.storage.dataset(name)
+        task_root = dataset.root
+        dataset.main_dir.mkdir(parents=True, exist_ok=True)
+        dataset.mask_dir.mkdir(parents=True, exist_ok=True)
         min_order = min((e.sort_order for e in self.tasks.values()), default=1)
         self.tasks[name] = TaskEntry(name=name, completed=False, created=int(time.time()), sort_order=min_order - 1)
         self._write()

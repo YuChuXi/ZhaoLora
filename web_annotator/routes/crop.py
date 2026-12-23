@@ -13,10 +13,10 @@ from pydantic import BaseModel, Field
 from PIL import Image
 
 from routes.deps import DatasetDep, resolve_path
-from services.core.atomic import atomic_write_text
 from services.dataset.crop import clamp_target_size, match_config
 from services.dataset.runtime import Dataset
-from services.dataset.workdir import RESERVED_DIR_NAMES, VIDEO_DIRNAME, WorkDir
+from services.core.storage import RESERVED_DIR_NAMES, VIDEO_DIRNAME
+from services.dataset.workdir import WorkDir
 from services.models import (
     CropImageState,
     CropMatchConfig,
@@ -108,10 +108,8 @@ def _read_crop_meta(ds: Dataset, stem: str) -> CropImageState:
         - ``routes/crop.py:get_crop_state``
         - ``routes/crop.py:_record_saved``
     """
-    meta_path = ds.crop_meta_dir / f"{stem}.json"
-    if not meta_path.is_file():
-        return CropImageState(stem=stem)
-    return CropImageState.model_validate_json(meta_path.read_text(encoding="utf-8"))
+    meta = ds.storage.crop_meta_file(stem).read_model(CropImageState)
+    return meta if meta is not None else CropImageState(stem=stem)
 
 
 def _record_saved(ds: Dataset, stem: str, saved: list[CropSavedItem]) -> None:
@@ -130,9 +128,7 @@ def _record_saved(ds: Dataset, stem: str, saved: list[CropSavedItem]) -> None:
     meta = _read_crop_meta(ds, stem)
     for item in saved:
         meta.parts[Path(item.file).parent.name] = CropPartRecord(crop=item.crop, size=item.size)
-    ds.crop_meta_dir.mkdir(parents=True, exist_ok=True)
-    meta_path = ds.crop_meta_dir / f"{stem}.json"
-    atomic_write_text(meta_path, meta.model_dump_json(indent=2) + "\n")
+    ds.storage.crop_meta_file(stem).write_model(meta)
 
 
 def _resolve_out_path(ds: Dataset, stem: str, part_name: str, source: WorkDir) -> Path:

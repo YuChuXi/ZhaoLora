@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from services.core.atomic import atomic_write_text
+from services.core.storage import JsonFile
 from services.core.natural import natural_key
 from services.dataset.workdir import IMAGE_EXTS
 from services.models import TagCleanResult, TagCleanSample
@@ -558,7 +559,7 @@ def _lookup_year_tag(txt: Path) -> str | None:
     if meta_file is None:
         return None
     try:
-        posted_at = json.loads(meta_file.read_text(encoding="utf-8")).get("posted_at", "")
+        posted_at = JsonFile(meta_file, backup=False).read_json().get("posted_at", "")
     except (OSError, json.JSONDecodeError):
         # meta 损坏视为缺失, 计入 year_missing 统计而非中断批量任务
         return None

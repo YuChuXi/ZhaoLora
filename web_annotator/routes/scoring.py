@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field
 
 from routes.deps import DatasetDep, jobs
 from services.analysis.scoring import (
-    AESTHETIC_SCORES,
     build_score_results,
     create_score_item,
     delete_score_item,
@@ -93,9 +92,9 @@ def dirs(ds: DatasetDep) -> ScoringDirsResponse:
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx`` : 页面初始化时加载.
     """
-    aesthetic = load_score_json(ds.root, AESTHETIC_SCORES)
-    items = load_score_items(ds.root)
-    cached = load_item_scores(ds.root)
+    aesthetic = load_score_json(ds.storage.aesthetic_scores_file)
+    items = load_score_items(ds.storage)
+    cached = load_item_scores(ds.storage)
     ok, message = model_ready()
     works = ds.work_dirs()
     inventory = image_inventory(ds)
@@ -134,7 +133,7 @@ def items(ds: DatasetDep) -> ScoreItemsResponse:
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx``
     """
-    return ScoreItemsResponse(items=load_score_items(ds.root))
+    return ScoreItemsResponse(items=load_score_items(ds.storage))
 
 
 @router.post("/items")
@@ -162,7 +161,7 @@ def create_item(ds: DatasetDep, body: ScoreItemBody) -> ScoreItemsResponse:
     label_index = Wd14Labels.load().index()
     try:
         result = create_score_item(
-            ds.root, label=body.label, expr=body.expr, label_index=label_index,
+            ds.storage, label=body.label, expr=body.expr, label_index=label_index,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -187,7 +186,7 @@ def delete_item(ds: DatasetDep, key: str) -> ScoreItemsResponse:
         - ``frontend/src/pages/scoring/ScoringPage.tsx``
     """
     try:
-        result = delete_score_item(ds.root, key)
+        result = delete_score_item(ds.storage, key)
     except KeyError as e:
         raise HTTPException(404, "评分项不存在") from e
     except ValueError as e:
@@ -303,7 +302,7 @@ async def results(
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx`` : 获取评分数据渲染画廊.
     """
-    if kind != "aesthetic" and kind not in {item.key for item in load_score_items(ds.root)}:
+    if kind != "aesthetic" and kind not in {item.key for item in load_score_items(ds.storage)}:
         raise HTTPException(400, f"未知评分项: {kind}")
 
     results = build_score_results(ds, kind)

@@ -162,15 +162,15 @@ def build_items(
     state = ds.state_manager.get() if view == 'filter' else None
     selected = set(state.selected.keys()) if state else set()
     trashed_names = set(state.trashed.keys()) if state else set()
-    aesthetic_scores = load_score_json(ds.root, '.aesthetic_scores.json') if view != 'caption' else {}
-    item_scores = load_item_scores(ds.root) if view != 'caption' else {}
+    aesthetic_scores = load_score_json(ds.storage.aesthetic_scores_file) if view != 'caption' else {}
+    item_scores = load_item_scores(ds.storage) if view != 'caption' else {}
 
     result: list[ImageListItem] = []
     seen: set[str] = set()
 
     for work in works:
         prefix = work.name + '/'
-        store = load_captions(work.path) if view == 'caption' else {}
+        store = load_captions(ds.storage.captions_file(work.path)) if view == 'caption' else {}
         posted = posted_at_index(work) if view != 'caption' else {}
         marks = marked_stems(ds, work.prefix) if view == 'crop' else set()
 

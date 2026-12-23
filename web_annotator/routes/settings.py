@@ -37,11 +37,12 @@ async def read_settings(ds: DatasetDep) -> dict:
     Callers:
         - ``frontend/src/app/AppShell.tsx`` : 页面启动时加载.
     """
-    root, task_root = ds.root, ds.task_root
+    task_file = ds.storage.task.settings_file
+    dataset_file = ds.storage.settings_file
 
     def merged() -> dict:
-        data = load_settings(task_root)
-        data.update(load_settings(root))
+        data = load_settings(task_file)
+        data.update(load_settings(dataset_file))
         return data
 
     return {"settings": await asyncio.to_thread(merged)}
@@ -65,7 +66,7 @@ async def write_settings(ds: DatasetDep, patch: dict[str, Any]) -> dict:
         - ``frontend/src/app/AppShell.tsx`` : 保存目录选择、描述规则、裁剪部位.
     """
     async with ds.settings_lock:
-        data = await asyncio.to_thread(update_settings, ds.root, patch)
+        data = await asyncio.to_thread(update_settings, ds.storage.settings_file, patch)
     return {"settings": data}
 
 
@@ -79,7 +80,7 @@ async def read_global_settings(reg: RegistryDep) -> dict:
     Callers:
         - ``frontend/src/pages/index/TaskBoard.tsx`` : 导入旧设置前读取现值合并.
     """
-    return {"settings": await asyncio.to_thread(load_settings, reg.task_root)}
+    return {"settings": await asyncio.to_thread(load_settings, reg.storage.settings_file)}
 
 
 @global_router.put("/api/settings")
@@ -101,5 +102,5 @@ async def write_global_settings(reg: RegistryDep, patch: dict[str, Any]) -> dict
         - ``frontend/src/pages/index/TaskBoard.tsx`` : 导入旧版全局参数.
     """
     async with reg.settings_lock:
-        data = await asyncio.to_thread(update_settings, reg.task_root, patch)
+        data = await asyncio.to_thread(update_settings, reg.storage.settings_file, patch)
     return {"settings": data}

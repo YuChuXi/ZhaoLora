@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 from fractions import Fraction
 from pathlib import Path
 
@@ -26,9 +25,10 @@ from av.bitstream import BitStreamFilterContext
 from av.codec.context import ThreadType
 from av.video.frame import PictureType
 
-from services.core.atomic import atomic_write_bytes, atomic_write_text
+from services.core.atomic import atomic_write_bytes
+from services.core.storage import DatasetStorage, JsonFile
 from services.core.video_scanner import cover_hash
-from services.dataset.workdir import VIDEO_CACHE_DIRNAME, resolve_under
+from services.dataset.workdir import resolve_under
 from services.models.video import BitstreamTypes
 
 # 保存帧文件名模板
@@ -95,22 +95,22 @@ class VideoFrameStore:
         - ``routes/video.py:``
     """
 
-    def __init__(self, data_dir: Path, out_dir: Path) -> None:
-        """绑定数据集根与保存帧的输出目录.
+    def __init__(self, storage: DatasetStorage, out_dir: Path) -> None:
+        """绑定数据集存储与保存帧的输出目录.
 
         Args:
-            data_dir: 数据集根目录(用于视频定位与位流缓存).
-            out_dir: 保存帧的输出目录(数据集 ``main``).
+            storage (DatasetStorage): 数据集存储视图(用于视频定位与位流缓存).
+            out_dir (Path): 保存帧的输出目录(数据集 ``main``).
 
         Returns:
             None
 
         Callers:
-            - ``routes/video.py:video_detail``
+            - ``routes/video.py:_stores``
         """
-        self.data_dir = data_dir
+        self.data_dir = storage.root
         self.out_dir = out_dir
-        self._cache_root = data_dir / VIDEO_CACHE_DIRNAME
+        self._cache_root = storage.video_cache_dir
         # 流帧号几何缓存: (路径, mtime, size) -> _StreamLayout, 避免每次请求重扫首包
         self._layouts: dict[tuple, _StreamLayout] = {}
 
@@ -120,29 +120,29 @@ class VideoFrameStore:
         """位流缓存目录.
 
         Args:
-            video_rel: 相对数据集根的视频路径.
+            video_rel (str): 相对数据集根的视频路径.
 
         Returns:
             Path: 位流缓存目录.
         Callers:
-            - ``services/core/video_frame.py:VideoFrameStore._bitstream_path``
-            - ``services/core/video_frame.py:VideoFrameStore.save_bitstream``
+            - ``services/core/video_frame.py:VideoFrameStore._bitstream_file``
         """
         return self._cache_root / cover_hash(video_rel)
 
-    def _bitstream_path(self, video_rel: str) -> Path:
-        """位流缓存文件路径.
+    def _bitstream_file(self, video_rel: str) -> JsonFile:
+        """位流缓存文件对象.
 
         Args:
-            video_rel: 相对数据集根的视频路径.
+            video_rel (str): 相对数据集根的视频路径.
 
         Returns:
-            Path: 位流缓存文件路径.
+            JsonFile: 不归档旧版本的位流缓存文件对象.
+
         Callers:
             - ``services/core/video_frame.py:VideoFrameStore.load_bitstream``
             - ``services/core/video_frame.py:VideoFrameStore.save_bitstream``
         """
-        return self._cache_dir(video_rel) / "bitstream.json"
+        return JsonFile(self._cache_dir(video_rel) / "bitstream.json", backup=False)
 
     def load_bitstream(self, video_rel: str) -> BitstreamTypes:
         """读取已持久化的紧凑帧位流; 无则返回空位流.
@@ -161,11 +161,11 @@ class VideoFrameStore:
             - ``services/core/video_frame.py:VideoFrameStore.analyze_bitstream``
             - ``routes/video.py:video_detail``
         """
-        path = self._bitstream_path(video_rel)
-        if not path.is_file():
+        file = self._bitstream_file(video_rel)
+        if not file.exists():
             return BitstreamTypes()
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = file.read_json()
         except (OSError, ValueError):
             return BitstreamTypes()
         if isinstance(data, dict) and isinstance(data.get("t"), str) and isinstance(data.get("s"), list):
@@ -212,9 +212,7 @@ class VideoFrameStore:
             - ``services/core/video_frame.py:VideoFrameStore.load_bitstream``
             - ``services/core/video_frame.py:VideoFrameStore.analyze_bitstream``
         """
-        d = self._cache_dir(video_rel)
-        d.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(self._bitstream_path(video_rel), json.dumps(bits.model_dump()))
+        self._bitstream_file(video_rel).write_json(bits.model_dump(), indent=None)
 
     def _stream_layout(self, path: Path, container, stream) -> _StreamLayout:
         """读取(带缓存)视频流的帧号几何.

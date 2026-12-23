@@ -10,18 +10,15 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-from services.core.atomic import atomic_write_text
-from services.dataset.workdir import SETTINGS_FILENAME
+from services.core.storage import JsonFile
 
 
-def load_settings(root: Path) -> dict:
+def load_settings(file: JsonFile) -> dict:
     """读取单层设置全量.
 
     Args:
-        root (Path): 设置文件所在根目录(全局层为任务根 ``datasets/``,
-            数据集层为 ``datasets/xxx``).
+        file (JsonFile): 设置文件对象(全局层为任务根设置, 数据集层为数据集设置).
 
     Returns:
         dict: 键到任意 JSON 值的映射; 文件不存在时为空映射.
@@ -31,23 +28,22 @@ def load_settings(root: Path) -> dict:
 
     Callers:
         - ``services/dataset/settings.py:update_settings``
-        - ``routes/settings.py:read_settings``
+        - ``routes/settings.py:read_settings`` / ``read_global_settings``
     """
-    path = root / SETTINGS_FILENAME
-    if not path.is_file():
+    text = file.read_text()
+    if text is None:
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(text)
     if not isinstance(data, dict):
-        raise ValueError(f"设置文件顶层须为对象: {path}")
+        raise ValueError(f"设置文件顶层须为对象: {file.path}")
     return data
 
 
-def update_settings(root: Path, patch: dict) -> dict:
+def update_settings(file: JsonFile, patch: dict) -> dict:
     """按键合并写入单层设置并返回合并后的全量.
 
     Args:
-        root (Path): 设置文件所在根目录(全局层为任务根 ``datasets/``,
-            数据集层为 ``datasets/xxx``).
+        file (JsonFile): 设置文件对象(全局层为任务根设置, 数据集层为数据集设置).
         patch (dict): 本次写入的键值映射, 键须为非空字符串, 值须可 JSON 序列化;
             同键整体替换, 未提及的键保持不变.
 
@@ -58,13 +54,12 @@ def update_settings(root: Path, patch: dict) -> dict:
         ValueError: 键缺失或非字符串.
 
     Callers:
-        - ``routes/settings.py:write_settings``
+        - ``routes/settings.py:write_settings`` / ``write_global_settings``
     """
     for key in patch:
         if not isinstance(key, str) or not key:
             raise ValueError(f"设置键须为非空字符串: {key!r}")
-    data = load_settings(root)
+    data = load_settings(file)
     data.update(patch)
-    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    atomic_write_text(root / SETTINGS_FILENAME, text)
+    file.write_json(data, indent=2)
     return data

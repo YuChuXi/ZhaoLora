@@ -62,6 +62,7 @@ const FIXED_COLORS: Record<string, string> = {
   'root:packed': '#7a6fa0',
   'root:logs': '#96686e',
   'root:cache': '#5e8c99',
+  'root:backup': '#8c7f6a',
   'root:root_files': '#6c7f94',
   'root:other': '#5d6672',
 };

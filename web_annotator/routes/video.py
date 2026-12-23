@@ -27,7 +27,7 @@ from services.core.video_scanner import (
     scan_videos,
 )
 from services.dataset.runtime import Dataset
-from services.dataset.workdir import VIDEO_COVER_DIRNAME, VIDEO_DIRNAME
+from services.core.storage import VIDEO_DIRNAME
 from services.models import (
     FrameSaveBody,
     FrameSaveResponse,
@@ -55,8 +55,7 @@ def _services(ds: Dataset) -> tuple[Path, bool]:
         - ``routes/video.py:list_videos``
     """
     root = ds.root
-    video_dir = root / VIDEO_DIRNAME
-    if not video_dir.is_dir():
+    if not ds.storage.video_dir.is_dir():
         return root, False
     return root, True
 
@@ -78,9 +77,8 @@ def _stores(ds: Dataset):
         - ``routes/video.py:delete_frame``
         - ``routes/video.py:start_analysis``
     """
-    root = ds.root
     main_dir = ds.work_dir("main").path
-    return VideoFrameStore(root, main_dir), root / VIDEO_COVER_DIRNAME
+    return VideoFrameStore(ds.storage, main_dir), ds.storage.video_cover_dir
 
 
 @router.get("/videos")
@@ -101,7 +99,7 @@ async def list_videos(
     if not ready:
         return []
     items = await asyncio.to_thread(
-        scan_videos, root / VIDEO_DIRNAME, path_prefix=VIDEO_DIRNAME, probe=probe,
+        scan_videos, ds.storage.video_dir, path_prefix=VIDEO_DIRNAME, probe=probe,
     )
     for item in items:
         item.cover_hash = cover_hash(item.path)
@@ -118,9 +116,8 @@ async def video_cover(
     Callers:
         - ``frontend/src/filter/useFilterPage.ts`` 视频卡片封面
     """
-    root = ds.root
     video_path = resolve_path(ds, path)
-    cover_dir = root / VIDEO_COVER_DIRNAME
+    cover_dir = ds.storage.video_cover_dir
     try:
         cover = await asyncio.to_thread(ensure_cover, video_path, cover_dir, path)
     except VideoScanError as e:

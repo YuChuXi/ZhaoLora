@@ -20,8 +20,8 @@ from urllib.parse import urlparse
 
 import httpx
 
-from services.core.atomic import atomic_write_text
 from services.core.http import http_session
+from services.core.storage import JsonFile
 from services.dataset.workdir import IMAGE_EXTS
 from services.online_sources.framework.utils import (
     _GENDER_TAGS,
@@ -456,8 +456,8 @@ class SourceClient(ABC):
             - ``services/online_sources/framework/gallerydl.py:GalleryDLSource.fetch_meta``
         """
         meta_dir = out_dir / self.meta_subdir
-        meta_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(meta_dir / f"{pid}.json", post.model_dump_json(exclude={"key"}, indent=2) + "\n")
+        meta_file = JsonFile(meta_dir / f"{pid}.json", backup=False)
+        meta_file.write_text(post.model_dump_json(exclude={"key"}, indent=2) + "\n")
 
     async def _save_png(self, data: bytes, dest: Path) -> tuple[int, int]:
         """将下载字节转为 PNG 写入磁盘并返回实际像素尺寸.

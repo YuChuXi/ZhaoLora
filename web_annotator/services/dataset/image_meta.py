@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+from services.core.storage import JsonFile
 from services.dataset.workdir import WorkDir
 from services.online_sources.framework.base import SOURCES
 from services.online_sources.framework.base import file_stem as source_file_stem
@@ -36,10 +37,11 @@ def posted_at_index(work: WorkDir) -> dict[str, str]:
             continue
         for meta_file in meta_dir.glob("*.json"):
             try:
-                posted_at = json.loads(meta_file.read_text(encoding="utf-8")).get("posted_at", "")
+                data = JsonFile(meta_file, backup=False).read_json()
             except (OSError, json.JSONDecodeError):
                 # meta 损坏视为缺失, 列表接口继续而非中断
                 continue
+            posted_at = data.get("posted_at", "")
             if posted_at:
                 index[source_file_stem(name, meta_file.stem)] = posted_at
     return index

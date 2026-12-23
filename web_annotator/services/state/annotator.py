@@ -1,6 +1,6 @@
 """标注状态与回收站文件移动.
 
-状态文件与 ``.trash`` 位于数据集根(``meta_dir``).
+状态文件与 ``.trash`` 位于数据集根, 路径与读写统一由 ``DatasetStorage`` 提供.
 """
 
 from __future__ import annotations
@@ -10,42 +10,38 @@ import threading
 import time
 from pathlib import Path
 
-from services.core.atomic import atomic_write_text, locked
+from services.core.atomic import locked
+from services.core.storage import DatasetStorage
 from services.dataset.sidecar import sidecar_paths
-from services.dataset.workdir import IMAGE_EXTS, TRASH_DIRNAME, resolve_under
+from services.dataset.workdir import IMAGE_EXTS, resolve_under
 from services.models import AnnotatorState
-
-STATE_FILENAME = ".annotator_state.json"
 
 
 class StateManager:
     """管理选中状态, 并将文件在数据目录与回收站之间移动.
 
-    状态读改写方法经 ``locked`` 装饰器用实例锁串行化, 写入经临时文件
-    原子替换, 并发请求不会交错损坏状态文件.
+    状态读改写方法经 ``locked`` 装饰器用实例锁串行化, 写入经统一元数据文件
+    抽象原子替换, 并发请求不会交错损坏状态文件.
 
     Callers:
-        - ``services/dataset/runtime.py:DatasetRegistry.ensure``
+        - ``services/dataset/runtime.py:Dataset.open``
     """
 
-    def __init__(self, data_dir: Path, *, meta_dir: Path | None = None) -> None:
-        """绑定数据集根目录.
+    def __init__(self, storage: DatasetStorage) -> None:
+        """绑定数据集存储视图.
 
         Args:
-            data_dir (Path): 数据集根(相对路径相对此目录).
-            meta_dir (Path | None): 状态文件与回收站所在目录; 默认与 ``data_dir`` 相同.
+            storage (DatasetStorage): 数据集存储视图, 状态文件与回收站由布局派生.
 
         Returns:
             None
 
         Callers:
-            - ``services/dataset/runtime.py:DatasetRegistry.ensure``
+            - ``services/dataset/runtime.py:Dataset.open``
         """
-        self.data_dir = data_dir
-        meta = meta_dir or data_dir
-        self.meta_dir = meta
-        self.state_path = meta / STATE_FILENAME
-        self.trash_dir = meta / TRASH_DIRNAME
+        self.data_dir = storage.root
+        self.state_file = storage.state_file
+        self.trash_dir = storage.trash_dir
         self._lock = threading.Lock()
 
     def _read(self) -> AnnotatorState:
@@ -61,9 +57,8 @@ class StateManager:
         Callers:
             - ``services/state/annotator.py:StateManager.get``
         """
-        if not self.state_path.exists():
-            return AnnotatorState()
-        return AnnotatorState.model_validate_json(self.state_path.read_text(encoding="utf-8"))
+        state = self.state_file.read_model(AnnotatorState)
+        return state if state is not None else AnnotatorState()
 
     def _write(self, state: AnnotatorState) -> None:
         """将状态写入 JSON 文件 (临时文件写入后原子替换, 不会留下写了一半的文件).
@@ -80,7 +75,7 @@ class StateManager:
             - ``services/state/annotator.py:StateManager.select_all``
             - ``services/state/annotator.py:StateManager.toggle``
         """
-        atomic_write_text(self.state_path, state.model_dump_json(indent=2))
+        self.state_file.write_model(state)
 
     def get(self) -> AnnotatorState:
         """返回当前标注状态.

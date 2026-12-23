@@ -1,7 +1,7 @@
 """蒙板模板持久化 —— 按数据集存为 ``.mask_templates.json``(图案以 base64 PNG 嵌入 JSON).
 
-模板为标注辅助素材, 与单张图片/蒙板无关, 归属整个数据集, 因此采用与 ``.semantic_sort_cache.json``
-一致的数据集根目录点文件约定.
+模板为标注辅助素材, 与单张图片/蒙板无关, 归属整个数据集, 文件路径与原子写入
+由统一存储模块的 ``DatasetStorage.mask_templates_file`` 提供.
 
 Callers:
     - ``routes/alpha_paint.py:get_templates``
@@ -10,36 +10,14 @@ Callers:
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from services.core.atomic import atomic_write_text
+from services.core.storage import DatasetStorage
 
 
-_TEMPLATES_FILE = ".mask_templates.json"
-
-
-def templates_path(dataset_root: Path) -> Path:
-    """计算数据集模板文件路径.
-
-    Args:
-        dataset_root (Path): 数据集根目录.
-
-    Returns:
-        Path: ``dataset_root/.mask_templates.json`` 的绝对路径.
-
-    Callers:
-        - ``services/state/mask_templates.py:load_templates``
-        - ``services/state/mask_templates.py:save_templates``
-    """
-    return dataset_root / _TEMPLATES_FILE
-
-
-def load_templates(dataset_root: Path) -> list[dict]:
+def load_templates(storage: DatasetStorage) -> list[dict]:
     """读取数据集模板; 文件不存在或字段缺失时返回空列表.
 
     Args:
-        dataset_root (Path): 数据集根目录.
+        storage (DatasetStorage): 数据集存储视图.
 
     Returns:
         list[dict]: 模板项列表(含 slot/w/h/value/image_b64), 无模板时为空.
@@ -51,19 +29,18 @@ def load_templates(dataset_root: Path) -> list[dict]:
     Callers:
         - ``routes/alpha_paint.py:get_templates``
     """
-    p = templates_path(dataset_root)
-    if not p.is_file():
+    data = storage.mask_templates_file.read_json()
+    if data is None:
         return []
-    data = json.loads(p.read_text(encoding="utf-8"))
     templates = data.get("templates", [])
     return templates if isinstance(templates, list) else []
 
 
-def save_templates(dataset_root: Path, templates: list[dict]) -> None:
+def save_templates(storage: DatasetStorage, templates: list[dict]) -> None:
     """原子写入数据集模板(先写临时文件再替换, 避免中断产生半成品).
 
     Args:
-        dataset_root (Path): 数据集根目录.
+        storage (DatasetStorage): 数据集存储视图.
         templates (list[dict]): 模板项全量列表(≤10).
 
     Raises:
@@ -72,6 +49,4 @@ def save_templates(dataset_root: Path, templates: list[dict]) -> None:
     Callers:
         - ``routes/alpha_paint.py:set_templates``
     """
-    p = templates_path(dataset_root)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(p, json.dumps({"templates": templates}, ensure_ascii=False))
+    storage.mask_templates_file.write_json({"templates": templates}, indent=None)
