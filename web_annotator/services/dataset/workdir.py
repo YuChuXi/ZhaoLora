@@ -1,7 +1,7 @@
 """
 工作目录对象与相对路径解析.
 
-目录布局与元数据文件名统一由 ``services/core/storage.py`` 声明; 本模块仅
+目录布局与元数据文件名统一由 ``services/core/storage/`` 声明; 本模块仅
 负责工作目录内的图片扫描、旁路文件聚合与路径边界校验.
 """
 
@@ -41,7 +41,7 @@ def resolve_under(root: Path, rel: str) -> Path:
 
     Callers:
         - ``routes/deps.py:resolve_path``
-        - ``services/state/mask.py:mask_out_path``
+        - ``services/state/mask.py:MaskStore.path``
         - ``services/state/annotator.py:apply_delete`` / `restore` / `_move_meta_files`
         - ``services/core/video_frame.py:VideoFrameStore._video_path``
     """
@@ -71,7 +71,7 @@ def count_images(directory: Path) -> int:
         int: 图像文件数; 目录不存在时为 0.
 
     Callers:
-        - ``services/dataset/layout.py:WorkDir.to_info``
+        - ``services/dataset/workdir.py:WorkDir.to_info``
         - ``services/dataset/runtime.py:Dataset.work_dirs``
         - ``services/dataset/runtime.py:Dataset.image_count``
     """
@@ -154,6 +154,21 @@ class WorkDir:
             str: 以 ``/`` 分隔的相对路径.
         """
         return Path(path).resolve().relative_to(self.dataset.root).as_posix()
+
+    def meta_path(self, meta_subdir: str, *parts: str) -> Path:
+        """返回本工作目录下某类元数据文件的路径.
+
+        Args:
+            meta_subdir (str): 元数据目录名 (如 ``.danbooru_meta`` / ``.wd14_meta``).
+            *parts (str): 元数据目录内的路径分段.
+
+        Returns:
+            Path: 工作目录内元数据文件的绝对路径.
+
+        Callers:
+            - ``services/analysis/wd14.py:Wd14Cache.path``
+        """
+        return self.path.joinpath(meta_subdir, *parts)
 
     def images(self) -> list[WorkImage]:
         """扫描本工作目录内的图片及其同 stem 旁路文件.

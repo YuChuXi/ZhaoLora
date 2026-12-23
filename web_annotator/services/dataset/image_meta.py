@@ -6,12 +6,10 @@ Callers:
 
 from __future__ import annotations
 
-import json
-
-from services.core.storage import JsonFile
 from services.dataset.workdir import WorkDir
 from services.online_sources.framework.base import SOURCES
 from services.online_sources.framework.base import file_stem as source_file_stem
+from services.online_sources.meta import OnlineMetaStore
 
 
 def posted_at_index(work: WorkDir) -> dict[str, str]:
@@ -32,14 +30,10 @@ def posted_at_index(work: WorkDir) -> dict[str, str]:
     """
     index: dict[str, str] = {}
     for name, src in SOURCES.items():
-        meta_dir = work.path / src.meta_subdir
-        if not meta_dir.is_dir():
-            continue
-        for meta_file in meta_dir.glob("*.json"):
-            try:
-                data = JsonFile(meta_file, backup=False).read_json()
-            except (OSError, json.JSONDecodeError):
-                # meta 损坏视为缺失, 列表接口继续而非中断
+        meta_store = OnlineMetaStore(work.path, src.meta_subdir)
+        for meta_file in meta_store.files():
+            data = meta_store.read_optional(meta_file)
+            if not isinstance(data, dict):
                 continue
             posted_at = data.get("posted_at", "")
             if posted_at:

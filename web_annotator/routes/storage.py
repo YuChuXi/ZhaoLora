@@ -81,7 +81,7 @@ async def scan(request: Request) -> JobSubmitResponse:
             )
 
         report = scan_storage(
-            store.storage,
+            store.task_root,
             registered,
             progress=progress,
             cancelled=cancelled.is_set,

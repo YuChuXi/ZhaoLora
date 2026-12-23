@@ -14,9 +14,9 @@ import torch
 from PIL import Image
 from torchvision import transforms
 
-from services.core.atomic import atomic_save_image
 from services.core.device import register_model
 from services.core.jobs import JobProgress
+from services.state.mask import MaskStore
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +159,7 @@ def _remap_mask(mask: np.ndarray, lo: int, hi: int) -> np.ndarray:
 @_MODEL.auto_release
 def run_birefnet_mask(
     images: list[tuple[str, Path]],
-    mask_dir: Path,
+    masks: MaskStore,
     *,
     handle: tuple,
     mask_expand: int = 32,
@@ -170,11 +170,11 @@ def run_birefnet_mask(
     progress: JobProgress | None = None,
     on_progress: Callable[[], None] | None = None,
 ) -> tuple[int, int]:
-    """对图片列表生成 BiRefNet 蒙版, 输出到 mask_dir(保留子目录结构).
+    """对图片列表生成 BiRefNet 蒙版, 写入蒙板存储对象(保留子目录结构).
 
     Args:
         images: ``(相对数据集根路径, 绝对路径)`` 列表.
-        mask_dir: 蒙版输出目录.
+        masks: 数据集蒙板存储对象.
         handle: BiRefNet 模型本体, 由 ``auto_release`` 注入.
         mask_expand: 蒙版扩展像素数 (0-200).
         mask_shrink: 蒙版收缩像素数 (0-200).
@@ -192,7 +192,6 @@ def run_birefnet_mask(
         return 0, 0
 
     model, transform = handle
-    mask_dir.mkdir(parents=True, exist_ok=True)
 
     if progress is not None:
         progress.total = len(images)
@@ -203,9 +202,7 @@ def run_birefnet_mask(
         if progress is not None and progress.cancel_requested:
             break
 
-        out_path = mask_dir / Path(rel_path).with_suffix(".png")
-
-        if skip_existing and out_path.is_file():
+        if skip_existing and masks.has(rel_path):
             if progress is not None:
                 progress.done += 1
                 if on_progress:
@@ -218,8 +215,7 @@ def run_birefnet_mask(
             mask = _expand_mask(mask, mask_expand)
             mask = _shrink_mask(mask, mask_shrink)
             mask = _remap_mask(mask, mask_min, mask_max)
-            # 蒙板恒以单通道 L 模式保存, 与 mask.py:save_mask 契约一致(读取方不兼容其他颜色模式)
-            atomic_save_image(Image.fromarray(mask, mode="L"), out_path, "PNG")
+            masks.save(rel_path, mask)
             if progress is not None:
                 progress.done += 1
         except Exception as e:

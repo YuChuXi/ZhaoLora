@@ -67,10 +67,12 @@ docs/                          功能说明文档
 
 ### 2.3 任务运行时 —— `services/dataset/runtime.py`
 
-- `DatasetRegistry`：按名惰性缓存 `Dataset`，`ensure(name)` 打开数据集并提交缩略图
-  填充任务（async）。
-- `Dataset`：数据集对象，持有 `root` 与派生目录，提供 `work_dirs()` / `work_dir(name)` /
-  `select(names)`，并聚合 `thumbnailer` / `state_manager` / `sort_cache`。
+- `DatasetRegistry`：持有 `TaskRoot`，按名惰性缓存 `Dataset`，`ensure(name)` 打开数据集并
+  提交缩略图填充任务（async）。
+- `Dataset`：数据集对象，提供 `work_dirs()` / `work_dir(name)` / `select(names)` 与
+  工作目录枚举，并聚合元数据对象 `settings` / `captions` / `mask_templates` / `scoring` /
+  `crops` / `masks` / `state` 与运行时对象 `sort_cache` / `thumbnailer` / `video_frames()`；
+  业务模块经这些对象访问数据集内容。
 
 ### 2.4 请求级依赖 —— `routes/deps.py`
 
@@ -125,23 +127,33 @@ SQLAlchemy 异步 ORM（`sqlite+aiosqlite`）维护，表含 `key` / `ctype` / `
 - 引擎由装配方（`server.py:lifespan`）创建并在关闭时 `await db.close()`。
 - 会话按操作从 `db.sessions()` 取得，写操作由业务自身串行化，禁止跨请求共享会话。
 
-### 2.8 存储布局与元数据备份 —— `services/core/storage.py`
+### 2.8 存储对象与元数据备份 —— `services/core/storage/`
 
-任务根与数据集根的目录名、保留目录集合与元数据文件名统一在 `services/core/storage.py`
-声明；`TaskStorage`（装配于 `server.py:lifespan`，挂载到 `app.state.storage`）与
-`DatasetStorage`（由 `Dataset.storage` 持有）提供按布局派生的路径与 `JsonFile` 对象，
-业务模块不得自行定义存储常量或拼接元数据路径。
+任务根与数据集全部通过存储对象访问：业务模块不得接触路径常量和 JSON 文件对象，
+也不得自行拼接元数据路径或向存储对象传递裸路径。
 
-- 元数据文件统一经 `JsonFile` 读取与原子写入；请求体与响应模型仍使用 Pydantic。
-- `JsonFile` 在覆盖已有元数据文件前自动将旧版本归档到任务根 `__backup__/`：
+- `paths.py` 统一声明目录名、保留目录集合与元数据文件名；`file.py` 的 `JsonFile` 与
+  `BackupArchive` 只作内部原语。`TaskRoot` 由 `server.py:lifespan` 构造（挂载到
+  `app.state.task_root`），由 `TaskStore`、`DatasetRegistry` 与 `Dataset` 共用同一实例。
+- `TaskRoot` 持有任务级存储对象 `settings`（全局设置）、`tasks`（任务清单）、
+  `translation`（翻译缓存）、`model_fingerprint`（WD14 指纹），并提供 `packed_dir` /
+  `log_dir` / `online_cache_dir` 与归档路径方法。
+- `Dataset` 是数据集对象：统一提供工作目录枚举、目录属性与元数据对象
+  `settings`（全局与数据集层合并视图）、`captions`、`mask_templates`、`scoring`、
+  `crops`、`masks`、`state`、`sort_cache`、`thumbnailer` 与 `video_frames()`；
+  `DatasetLayout` 只供 `Dataset` 装配与存储统计内部使用。
+- 元数据对象（`SettingsStore` / `DatasetSettings` / `CaptionStore` /
+  `MaskTemplateStore` / `ScoreStore` / `CropRecordStore` / `AnnotatorStateStore` /
+  `TaskListStore` / `TranslationStore` / `ModelFingerprintStore`）各自封装文件结构、
+  默认值、校验与读写。写入经 `JsonFile` 在覆盖前自动归档旧版本到任务根 `__backup__/`：
   `__backup__/<元数据相对任务根路径>/<YYYYMMDD_HHMMSS_ffffff><后缀>`，每个源文件保留最近
-  `BACKUP_KEEP` 份；内容未变化时跳过写入与备份。备份策略在 `TaskStorage` /
-  `DatasetStorage` 的文件属性中集中声明：配置与状态元数据启用备份，评分结果、排序缓存、
-  描述文件、逐图裁剪记录、在线来源元数据与视频缓存不备份。
+  `BACKUP_KEEP` 份，内容未变化时跳过写入与备份。配置与状态元数据启用备份，评分结果、
+  排序缓存、描述文件、逐图裁剪记录、在线来源元数据与视频缓存不备份。
 - `__backup__`、`__packed__`、`__log__` 为任务根保留目录，不得登记为任务名；存储统计
   （`services/dataset/storage.py`）将其作为任务根保留类别统计。
-- 新增目录或元数据文件时先在此模块登记常量与布局属性，再由业务模块通过存储视图访问；
-  禁止在业务模块中重复定义文件名常量或直接调用 `atomic_write_text` 写入元数据。
+- 新增目录或元数据文件时先在 `paths.py` 登记常量，在布局对象与对应存储对象中提供方法，
+  再由业务模块经 `Dataset` / `TaskRoot` 调用；禁止业务模块重复定义文件名常量、直接读写
+  元数据文件或拼接路径。
 
 ## 3. 前端统一架构
 

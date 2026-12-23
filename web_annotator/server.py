@@ -57,7 +57,7 @@ from services.core.db import Database
 from services.core.http import close_http_session
 from services.core.jobs import JobManager
 from services.core.logging import setup_logging
-from services.core.storage import TaskStorage
+from services.core.storage import TaskRoot
 from services.dataset.runtime import DatasetRegistry
 from services.online_sources.framework.thumb_cache import ThumbCache
 from services.state.tasks import TaskStore
@@ -108,24 +108,24 @@ async def lifespan(app: FastAPI):
         "yes",
     )
 
-    storage = TaskStorage(data_dir)
-    setup_logging(log_level, log_dir or storage.log_dir)
+    task_root = TaskRoot(data_dir)
+    setup_logging(log_level, log_dir or task_root.log_dir)
     log = logging.getLogger("web_annotator")
 
-    store = TaskStore(storage)
+    store = TaskStore(task_root)
     jobs = JobManager()
     registry = DatasetRegistry(
-        storage=storage,
+        task_root=task_root,
         thumbnail_size=thumbnail_size,
         job_manager=jobs,
     )
     thumb_cache = ThumbCache(
-        Database.open(storage.cache_dir / "thumb_index.db"),
-        storage.cache_dir / "thumb_files",
+        Database.open(task_root.online_thumb_db),
+        task_root.online_thumb_files,
     )
     await thumb_cache.start()
 
-    app.state.storage = storage
+    app.state.task_root = task_root
     app.state.task_store = store
     app.state.datasets = registry
     app.state.jobs = jobs

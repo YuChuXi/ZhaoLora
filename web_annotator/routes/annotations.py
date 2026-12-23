@@ -77,7 +77,7 @@ def toggle(ds: DatasetDep, body: ToggleBody) -> ToggleResponse:
         - ``frontend/src/filter/useFilterPage.ts``
     """
     path = _rel_under(ds, body.path)
-    selected = ds.state_manager.toggle(path)
+    selected = ds.state.toggle(path)
     return ToggleResponse(path=path, selected=selected)
 
 
@@ -107,7 +107,7 @@ def select_all(ds: DatasetDep, body: SelectAllBody) -> SelectAllResponse:
     for work in works:
         scan_work = work.trashed() if body.show_trash else work
         all_paths.extend(img.rel for img in scan_work.images())
-    count = ds.state_manager.select_all(all_paths)
+    count = ds.state.select_all(all_paths)
     return SelectAllResponse(selected=count, dirs=[w.name for w in works])
 
 
@@ -124,7 +124,7 @@ def deselect_all(ds: DatasetDep) -> CountResponse:
     Callers:
         - ``frontend/src/filter/useFilterPage.ts``
     """
-    ds.state_manager.deselect_all()
+    ds.state.deselect_all()
     return CountResponse(selected=0)
 
 
@@ -148,7 +148,7 @@ def select_range(ds: DatasetDep, body: SelectRangeBody) -> CountResponse:
     Callers:
         - ``frontend/src/filter/useFilterPage.ts``
     """
-    count = ds.state_manager.select_all(body.paths)
+    count = ds.state.select_all(body.paths)
     return CountResponse(selected=count)
 
 
@@ -166,7 +166,7 @@ def apply_delete(ds: DatasetDep) -> CountResponse:
         - ``frontend/src/filter/useFilterPage.ts``
     """
     root = ds.root
-    state_mgr = ds.state_manager
+    state_mgr = ds.state
     state = state_mgr.get()
     selected = [_rel_under(ds, p) for p in state.selected]
     if not selected:
@@ -208,7 +208,7 @@ def restore(ds: DatasetDep, body: RestoreBody) -> CountResponse:
     Callers:
         - ``frontend/src/filter/useFilterPage.ts``
     """
-    state_mgr = ds.state_manager
+    state_mgr = ds.state
     trashed = state_mgr.get().trashed
     to_restore = [_rel_under(ds, p) for p in body.paths if p in trashed]
     if not to_restore:
@@ -238,7 +238,7 @@ def get_state(ds: DatasetDep, dirs: str = "", dir: str = "main") -> AnnotatorSta
     """
     names = parse_dir_names(dirs, dir)
     works = ds.select_or_main(names)
-    state_mgr = ds.state_manager
+    state_mgr = ds.state
 
     state = state_mgr.get()
     trashed = set(state.trashed.keys())

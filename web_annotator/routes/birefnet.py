@@ -96,7 +96,7 @@ async def mask_generate(request: Request, ds: DatasetDep, body: MaskGenerateBody
         if body.mode == "sam3":
             run_sam3_expression_mask(
                 image_rel_paths=images,
-                mask_dir=ds.mask_dir,
+                masks=ds.masks,
                 expression=expression,
                 skip_existing=body.skip_existing,
                 progress=prog,
@@ -105,7 +105,7 @@ async def mask_generate(request: Request, ds: DatasetDep, body: MaskGenerateBody
         else:
             run_birefnet_mask(
                 images=images,
-                mask_dir=ds.mask_dir,
+                masks=ds.masks,
                 mask_expand=body.mask_expand,
                 mask_shrink=body.mask_shrink,
                 mask_min=body.mask_min,

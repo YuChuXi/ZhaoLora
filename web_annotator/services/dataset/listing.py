@@ -9,14 +9,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from services.analysis.scoring import load_item_scores, load_score_json
 from services.core.thumbnailer import image_size
-from services.dataset.captions import load_captions
 from services.dataset.image_meta import image_scores, posted_at_index
 from services.dataset.runtime import Dataset
 from services.dataset.workdir import IMAGE_EXTS, WorkDir, WorkImage
 from services.models import ImageListItem
-from services.state.mask import has_mask
 
 # 蒙板工作分辨率上限(px): 蒙版页按该长边钳制列表尺寸与画布尺寸.
 PAINT_CANVAS_MAX = 2048
@@ -67,7 +64,7 @@ def marked_stems(ds: Dataset, source_dir: str) -> set[str]:
         - ``services/dataset/listing.py:build_items``
     """
     stems: set[str] = set()
-    for directory in [*ds.list_part_dirs(), ds.crops_dir]:
+    for directory in [*ds.crops.part_dirs(), ds.crops.crops_dir]:
         if source_dir and directory.name.lower() == source_dir.lower():
             continue
         if not directory.is_dir():
@@ -124,7 +121,7 @@ def build_item(
         siblings=list(img.sibling_rels),
         selected=selected,
         trashed=trashed,
-        marked=has_mask(ds.mask_dir, img.rel) if view == 'paint' else marked,
+        marked=ds.masks.has(img.rel) if view == 'paint' else marked,
         captions=list(captions or []),
         posted_at=posted_at,
         aesthetic=aesthetic,
@@ -159,18 +156,18 @@ def build_items(
     if view not in VIEWS:
         raise ValueError(f'未知列表视图: {view}')
 
-    state = ds.state_manager.get() if view == 'filter' else None
+    state = ds.state.get() if view == 'filter' else None
     selected = set(state.selected.keys()) if state else set()
     trashed_names = set(state.trashed.keys()) if state else set()
-    aesthetic_scores = load_score_json(ds.storage.aesthetic_scores_file) if view != 'caption' else {}
-    item_scores = load_item_scores(ds.storage) if view != 'caption' else {}
+    aesthetic_scores = ds.scoring.aesthetic_scores() if view != 'caption' else {}
+    item_scores = ds.scoring.item_scores() if view != 'caption' else {}
 
     result: list[ImageListItem] = []
     seen: set[str] = set()
 
     for work in works:
         prefix = work.name + '/'
-        store = load_captions(ds.storage.captions_file(work.path)) if view == 'caption' else {}
+        store = ds.captions.load(work) if view == 'caption' else {}
         posted = posted_at_index(work) if view != 'caption' else {}
         marks = marked_stems(ds, work.prefix) if view == 'crop' else set()
 
@@ -220,7 +217,7 @@ def build_items(
             for rel in trashed_names:
                 if not rel.startswith(prefix) or rel in seen:
                     continue
-                path = ds.trash_dir / rel
+                path = ds.trash_path(rel)
                 if not path.is_file():
                     continue
                 seen.add(rel)

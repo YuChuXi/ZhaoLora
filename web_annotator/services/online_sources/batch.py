@@ -16,7 +16,6 @@ from typing import Any
 
 from services.core.http import run_isolated
 from services.core.jobs import EmitFn, JobProgress
-from services.core.storage import VIDEO_DIRNAME
 from services.online_sources.framework.base import get_source
 from services.online_sources.framework.media import download_post, local_rel_path
 from services.online_sources.framework.utils import is_downloaded
@@ -119,6 +118,7 @@ def run_batch(
     extra: str,
     order: str,
     out_dir: Path,
+    video_dir: Path,
     root: Path,
     start_page: int,
     progress: BatchRun,
@@ -137,6 +137,7 @@ def run_batch(
         extra (str): 附加查询参数.
         order (str): 排序方式.
         out_dir (Path): 输出目录.
+        video_dir (Path): 数据集视频目录.
         root (Path): 数据集根目录, 用于计算相对路径.
         start_page (int): 起始页码.
         progress (BatchRun): 运行时状态, 含下载上限与热更新参数.
@@ -161,6 +162,7 @@ def run_batch(
                     extra=extra,
                     order=order,
                     out_dir=out_dir,
+                    video_dir=video_dir,
                     root=root,
                     start_page=start_page,
                     progress=progress,
@@ -183,6 +185,7 @@ async def _run_async(
     extra: str,
     order: str,
     out_dir: Path,
+    video_dir: Path,
     root: Path,
     start_page: int,
     progress: BatchRun,
@@ -200,6 +203,7 @@ async def _run_async(
         extra (str): 附加查询参数.
         order (str): 排序方式.
         out_dir (Path): 输出目录.
+        video_dir (Path): 数据集视频目录.
         root (Path): 数据集根目录, 用于计算相对路径.
         start_page (int): 起始页码.
         progress (BatchRun): 运行时状态, 含下载上限与热更新参数.
@@ -388,7 +392,7 @@ async def _run_async(
                     result = await download_post(
                         source,
                         post,
-                        root / VIDEO_DIRNAME if post.is_video else out_dir,
+                        video_dir if post.is_video else out_dir,
                         overwrite=False,
                         anima_format=anima_format,
                         include_meta_tags=include_meta_tags,

@@ -20,7 +20,7 @@ from services.analysis import expression
 from services.analysis.wd14 import Tags, Wd14Cache, Wd14Labels
 from services.core.device import register_model
 from services.core.jobs import JobProgress
-from services.core.storage import DatasetStorage, JsonFile
+from services.core.storage import ScoreStore
 from services.dataset.workdir import WorkDir
 from services.models.pages import ScoreItem
 
@@ -34,17 +34,6 @@ if TYPE_CHECKING:
 # 评分项按单像素掩码求值, 复用掩码表达式引擎的全部运算符与函数
 _SCALAR_DEFAULT = np.zeros((1, 1), dtype=np.float64)
 
-# 内置评分项: 概率取自 WD14 标签表中同名标签, 不可删除
-BUILTIN_SCORE_ITEMS: tuple[ScoreItem, ...] = (
-    ScoreItem(key="csam", label="CSAM", expr='max("loli", "shota")', builtin=True),
-    ScoreItem(
-        key="nsfw",
-        label="NSFW",
-        expr='max("sensitive" * 0.33, "questionable" * 0.66, "explicit")',
-        builtin=True,
-    ),
-)
-
 # 美学模型 CLIP 骨干: 经 ``AESTHETIC_CLIP_MODEL`` 环境变量手动配置, 取 OpenAI CLIP
 # 模型名或本地权重路径.
 AESTHETIC_CLIP_MODEL = os.environ.get("AESTHETIC_CLIP_MODEL", "") or "ViT-L/14"
@@ -53,146 +42,6 @@ AESTHETIC_CLIP_MODEL = os.environ.get("AESTHETIC_CLIP_MODEL", "") or "ViT-L/14"
 AESTHETIC_HEAD_CKPT = (
     Path(os.environ["AESTHETIC_HEAD_CKPT"]) if os.environ.get("AESTHETIC_HEAD_CKPT") else None
 )
-
-# ---------------------------------------------------------------------------
-# 分数 IO
-# ---------------------------------------------------------------------------
-
-
-def _rel_key(value: object) -> str:
-    """把分数文件的键规范为数据集根相对路径.
-
-    Args:
-        value (object): 文件中的原始键.
-
-    Returns:
-        str: 正斜杠分隔、去除前导斜杠的相对路径.
-
-    Callers:
-        - ``services/analysis/scoring.py:load_score_json``
-        - ``services/analysis/scoring.py:save_score_json``
-        - ``services/analysis/scoring.py:load_item_scores``
-        - ``services/analysis/scoring.py:save_item_scores``
-    """
-    return str(value).replace("\\", "/").lstrip("/")
-
-
-def _read_json_object(file: JsonFile) -> dict | None:
-    """读取 JSON 元数据文件的根对象.
-
-    Args:
-        file (JsonFile): JSON 元数据文件对象.
-
-    Returns:
-        dict | None: 根对象; 文件不存在时为 None.
-
-    Raises:
-        TypeError: 根节点不是对象.
-
-    Callers:
-        - ``services/analysis/scoring.py:load_score_json``
-        - ``services/analysis/scoring.py:load_item_scores``
-        - ``services/analysis/scoring.py:load_score_items``
-    """
-    if not file.exists():
-        return None
-    data = file.read_json()
-    if not isinstance(data, dict):
-        raise TypeError(f"JSON 根节点必须是对象: {file.path}")
-    return data
-
-
-def load_score_json(file: JsonFile) -> dict[str, float]:
-    """读取数据集元数据文件中的分数映射.
-
-    返回 ``{相对路径: 分数}`` 的映射字典；文件不存在时返回空字典.
-    自动规范化路径分隔符.
-
-    Args:
-        file (JsonFile): 分数元数据文件对象.
-
-    Returns:
-        dict[str, float]: 相对路径到分数的映射.
-
-    Raises:
-        TypeError: JSON 根节点不是对象时抛出.
-
-    Callers:
-        - ``routes/scoring.py:dirs`` : 读取美学分数.
-        - ``routes/tag_stats.py:clean`` / ``batch_edit`` : 注入 pony score.
-        - ``services/dataset/listing.py:build_items`` : 加载美学分数填充图片列表.
-        - ``services/analysis/scoring.py:_run_aesthetic_scoring`` / `build_score_results`.
-    """
-    data = _read_json_object(file)
-    if data is None:
-        return {}
-    return {_rel_key(k): float(v) for k, v in data.items()}
-
-
-def save_score_json(file: JsonFile, scores: dict[str, float]) -> None:
-    """将分数写入数据集元数据文件.
-
-    自动规范化路径分隔符, 分数保留 6 位小数, 按 key 排序输出.
-
-    Args:
-        file (JsonFile): 分数元数据文件对象.
-        scores: 相对路径到分数的映射.
-
-    Callers:
-        - ``services/analysis/scoring.py:_run_aesthetic_scoring`` : 评分过程中定期持久化. 
-    """
-    clean = {_rel_key(k): round(float(v), 6) for k, v in scores.items()}
-    file.write_json(clean, indent=2, sort_keys=True)
-
-
-def load_item_scores(storage: DatasetStorage) -> dict[str, dict[str, float]]:
-    """读取各评分项的结果缓存.
-
-    Args:
-        storage (DatasetStorage): 数据集存储视图.
-
-    Returns:
-        dict[str, dict[str, float]]: 评分项 key → ``{相对路径: 分数}``; 文件不存在时为
-        空映射.
-
-    Raises:
-        TypeError: 文件结构不是两层对象时抛出.
-
-    Callers:
-        - ``routes/scoring.py:dirs`` : 统计各评分项已算出的数量.
-        - ``services/analysis/scoring.py:build_score_results`` : 读取指定评分项结果.
-        - ``services/analysis/scoring.py:delete_score_item`` : 清除被删评分项的结果.
-        - ``services/dataset/listing.py:build_items`` : 填充图片列表的评分项分值.
-    """
-    file = storage.score_results_file
-    data = _read_json_object(file)
-    if data is None:
-        return {}
-    result: dict[str, dict[str, float]] = {}
-    for key, values in data.items():
-        if not isinstance(values, dict):
-            raise TypeError(f"评分结果 {key} 必须是对象: {file.path}")
-        result[str(key)] = {_rel_key(p): float(v) for p, v in values.items()}
-    return result
-
-
-def save_item_scores(storage: DatasetStorage, scores: dict[str, dict[str, float]]) -> None:
-    """写入各评分项的结果缓存.
-
-    Args:
-        storage (DatasetStorage): 数据集存储视图.
-        scores: 评分项 key → ``{相对路径: 分数}``.
-
-    Callers:
-        - ``services/analysis/scoring.py:_run_wd14_scoring`` : 评分过程中定期持久化.
-        - ``services/analysis/scoring.py:delete_score_item`` : 清除被删评分项的结果.
-    """
-    clean = {
-        str(key): {_rel_key(p): round(float(v), 6) for p, v in values.items()}
-        for key, values in scores.items()
-    }
-    storage.score_results_file.write_json(clean, indent=2, sort_keys=True)
-
 
 def image_inventory(dataset: Dataset) -> set[str]:
     """数据集当前工作目录内图片的相对路径集合.
@@ -224,66 +73,13 @@ def image_inventory(dataset: Dataset) -> set[str]:
 # ---------------------------------------------------------------------------
 
 
-def load_score_items(storage: DatasetStorage) -> list[ScoreItem]:
-    """读取数据集的自定义评分项并与内置项合并.
-
-    Args:
-        storage (DatasetStorage): 数据集存储视图.
-
-    Returns:
-        list[ScoreItem]: 内置项在前、自定义项在后.
-
-    Raises:
-        TypeError: 定义文件结构非法.
-        ValueError: 自定义 key 与内置或彼此重复.
-
-    Callers:
-        - ``routes/scoring.py:dirs`` / `items` / `create_item` / `delete_item`
-        - ``services/analysis/scoring.py:_run_wd14_scoring``
-    """
-    file = storage.score_items_file
-    data = _read_json_object(file)
-    if data is None:
-        return list(BUILTIN_SCORE_ITEMS)
-    raw = data.get("items", [])
-    if not isinstance(raw, list):
-        raise TypeError(f"评分项 items 必须是数组: {file.path}")
-    custom = [ScoreItem.model_validate({**item, "builtin": False}) for item in raw]
-    keys = [item.key for item in custom]
-    if len(set(keys)) != len(keys):
-        raise ValueError(f"评分项 key 重复: {keys}")
-    reserved = {item.key for item in BUILTIN_SCORE_ITEMS} & set(keys)
-    if reserved:
-        raise ValueError(f"评分项 key 与内置项冲突: {sorted(reserved)}")
-    return [*BUILTIN_SCORE_ITEMS, *custom]
-
-
-def save_score_items(storage: DatasetStorage, items: list[ScoreItem]) -> None:
-    """把自定义评分项写入数据集定义文件.
-
-    Args:
-        storage (DatasetStorage): 数据集存储视图.
-        items (list[ScoreItem]): 全部评分项; 内置项不写入.
-
-    Callers:
-        - ``services/analysis/scoring.py:create_score_item``
-        - ``services/analysis/scoring.py:delete_score_item``
-    """
-    custom = [
-        {"key": item.key, "label": item.label, "expr": item.expr}
-        for item in items
-        if not item.builtin
-    ]
-    storage.score_items_file.write_json({"items": custom}, indent=2, sort_keys=True)
-
-
 def create_score_item(
-    storage: DatasetStorage, *, label: str, expr: str, label_index: dict[str, int],
+    store: ScoreStore, *, label: str, expr: str, label_index: dict[str, int],
 ) -> list[ScoreItem]:
     """校验表达式并追加一个自定义评分项.
 
     Args:
-        storage (DatasetStorage): 数据集存储视图.
+        store (ScoreStore): 数据集评分数据存储对象.
         label: 显示名称(去首尾空白后不能为空).
         expr: 评分表达式.
         label_index: WD14 标签等价键到概率下标的索引, 用于校验引用标签.
@@ -302,18 +98,18 @@ def create_score_item(
         raise ValueError("评分项名称不能为空")
     source = expr.strip()
     score_item_tree(source, label_index)
-    items = load_score_items(storage)
+    items = store.score_items()
     key = _new_item_key({item.key for item in items})
     items.append(ScoreItem(key=key, label=name, expr=source))
-    save_score_items(storage, items)
+    store.save_score_items(items)
     return items
 
 
-def delete_score_item(storage: DatasetStorage, key: str) -> list[ScoreItem]:
+def delete_score_item(store: ScoreStore, key: str) -> list[ScoreItem]:
     """删除一个自定义评分项及其已缓存的分数.
 
     Args:
-        storage (DatasetStorage): 数据集存储视图.
+        store (ScoreStore): 数据集评分数据存储对象.
         key: 评分项 key.
 
     Returns:
@@ -326,17 +122,17 @@ def delete_score_item(storage: DatasetStorage, key: str) -> list[ScoreItem]:
     Callers:
         - ``routes/scoring.py:delete_item``
     """
-    items = load_score_items(storage)
+    items = store.score_items()
     target = next((item for item in items if item.key == key), None)
     if target is None:
         raise KeyError(key)
     if target.builtin:
         raise ValueError("内置评分项不可删除")
-    save_score_items(storage, [item for item in items if item.key != key])
-    scores = load_item_scores(storage)
+    store.save_score_items([item for item in items if item.key != key])
+    scores = store.item_scores()
     if scores.pop(key, None) is not None:
-        save_item_scores(storage, scores)
-    return load_score_items(storage)
+        store.save_item_scores(scores)
+    return store.score_items()
 
 
 def _new_item_key(existing: set[str]) -> str:
@@ -539,7 +335,7 @@ def _run_aesthetic_scoring(
     """
     dataset = works[0].dataset
     root = dataset.root
-    storage = dataset.storage
+    store = dataset.scoring
     items = [p for work in works for p in work.image_files()]
     progress.total = len(items)
     progress.done = progress.ok = progress.skipped = progress.failed = 0
@@ -561,7 +357,7 @@ def _run_aesthetic_scoring(
     if on_update: on_update()
 
     inventory = image_inventory(dataset)
-    existing = load_score_json(storage.aesthetic_scores_file)
+    existing = store.aesthetic_scores()
     # 结果表以当前图片清单重建: 已删除图片的旧分值不参与写回
     scores: dict[str, float] = {
         rel: value for rel, value in existing.items() if rel in inventory
@@ -572,7 +368,7 @@ def _run_aesthetic_scoring(
             progress.status = "cancelled"
             progress.phase = "done"
             progress.message = f"已取消 ({progress.ok} 完成)"
-            save_score_json(storage.aesthetic_scores_file, scores)
+            store.save_aesthetic_scores(scores)
             if on_update: on_update()
             return
 
@@ -596,10 +392,10 @@ def _run_aesthetic_scoring(
                 progress.log(f"失败: {rel} — {e}")
 
         if progress.done % 10 == 0 or progress.done == len(items):
-            save_score_json(storage.aesthetic_scores_file, scores)
+            store.save_aesthetic_scores(scores)
         if on_update: on_update()
 
-    save_score_json(storage.aesthetic_scores_file, scores)
+    store.save_aesthetic_scores(scores)
     progress.status = progress.phase = "done"
     progress.current = ""
     progress.message = f"完成 {progress.ok} 张, 跳过 {progress.skipped}"
@@ -629,12 +425,11 @@ def _run_wd14_scoring(
         - ``services/analysis/scoring.py:run_scoring``
     """
     dataset = works[0].dataset
-    root = dataset.root
-    storage = dataset.storage
+    store = dataset.scoring
     items = [p for work in works for p in work.image_files()]
     labels = Wd14Labels.load()
     label_index = labels.index()
-    score_items = load_score_items(storage)
+    score_items = store.score_items()
     trees = {item.key: score_item_tree(item.expr, label_index) for item in score_items}
     buffers = {
         key: {
@@ -643,7 +438,7 @@ def _run_wd14_scoring(
         }
         for key, tree in trees.items()
     }
-    cache = Wd14Cache(root, labels)
+    cache = Wd14Cache(dataset, labels)
     pending = cache.missing(items)
 
     progress.total = len(pending) + len(items)
@@ -684,7 +479,7 @@ def _run_wd14_scoring(
             return
 
     inventory = image_inventory(dataset)
-    existing = load_item_scores(storage)
+    existing = store.item_scores()
     # 结果表以当前评分项与当前图片清单重建: 本次未涉及的目录沿用旧值,
     # 已删除图片与已删除评分项的旧分值不参与写回
     scores: dict[str, dict[str, float]] = {
@@ -701,7 +496,7 @@ def _run_wd14_scoring(
             progress.status = "cancelled"
             progress.phase = "done"
             progress.message = f"已取消 ({progress.ok} 完成)"
-            save_item_scores(storage, scores)
+            store.save_item_scores(scores)
             if on_update: on_update()
             return
 
@@ -720,10 +515,10 @@ def _run_wd14_scoring(
         progress.done += 1
 
         if progress.done % 20 == 0 or progress.done == len(items):
-            save_item_scores(storage, scores)
+            store.save_item_scores(scores)
         if on_update: on_update()
 
-    save_item_scores(storage, scores)
+    store.save_item_scores(scores)
     progress.status = progress.phase = "done"
     progress.current = ""
     progress.message = f"完成 {progress.ok} 张"
@@ -831,7 +626,7 @@ def score_tag_query(
     Callers:
         - ``routes/scoring.py:tag_query``
     """
-    root = works[0].dataset.root
+    dataset = works[0].dataset
     items = [p for work in works for p in work.image_files()]
     labels = Wd14Labels.load()
     label_index = labels.index()
@@ -840,7 +635,7 @@ def score_tag_query(
         tag: np.zeros((1, 1), dtype=np.float64)
         for tag in expression.extract_concepts(tree)
     }
-    cache = Wd14Cache(root, labels)
+    cache = Wd14Cache(dataset, labels)
     hits: list[tuple[str, float]] = []
     missing = 0
     for src in items:
@@ -874,9 +669,9 @@ def build_score_results(dataset: Dataset, kind: str) -> list[dict[str, Any]]:
         - ``routes/scoring.py:results``
     """
     inventory = image_inventory(dataset)
-    storage = dataset.storage
+    store = dataset.scoring
     if kind == "aesthetic":
-        scores = load_score_json(storage.aesthetic_scores_file)
+        scores = store.aesthetic_scores()
         results: list[dict[str, Any]] = []
         for path in inventory:
             raw = scores.get(path)
@@ -891,7 +686,7 @@ def build_score_results(dataset: Dataset, kind: str) -> list[dict[str, Any]]:
         results.sort(key=lambda r: (-r["score"], r["path"]))
         return results
 
-    scores = load_item_scores(storage).get(kind, {})
+    scores = store.item_scores().get(kind, {})
     results = [
         {"path": path, "score": round(scores[path], 6)}
         for path in inventory

@@ -21,7 +21,6 @@ from services.analysis.sam3 import (
 from services.analysis.sam3 import (
     run_concept_query,
 )
-from services.analysis.scoring import load_score_json
 from services.core.atomic import atomic_write_text
 from services.core.jobs import EmitFn, JobProgress
 from services.core.natural import natural_key
@@ -61,7 +60,6 @@ from services.tagging.clean import (
 )
 from services.tagging.stats import (
     count_tags,
-    load_translation_map,
     translate_missing_tags,
 )
 
@@ -148,7 +146,7 @@ def stats(ds: DatasetDep, body: StatsBody) -> TagStatsResult:
     if body.match_mode not in ("exact", "regex", "danbooru"):
         raise HTTPException(400, "match_mode 须为 exact / regex / danbooru")
 
-    zh_map = load_translation_map(ds.storage.task)
+    zh_map = ds.task_root.translation.lookup_map()
     result = count_tags(
         [w.path for w in selected],
         zh_map=zh_map,
@@ -197,7 +195,7 @@ async def translate_missing(ds: DatasetDep, body: TranslateMissingBody) -> dict:
     Callers:
         - ``frontend/src/pages/tags/TagsPage.tsx``
     """
-    result = await translate_missing_tags(body.tags, ds.storage.task)
+    result = await translate_missing_tags(body.tags, ds.task_root.translation)
     logger.info(
         "补译缺失标签 dataset=%s 目标=%d 已翻译=%d",
         ds.name,
@@ -227,7 +225,7 @@ async def clean(request: Request, ds: DatasetDep, body: CleanBody) -> JobSubmitR
     if not works:
         raise HTTPException(400, "请选择目录")
 
-    scores = load_score_json(rt.storage.aesthetic_scores_file) if body.inject_pony_score else {}
+    scores = rt.scoring.aesthetic_scores() if body.inject_pony_score else {}
     payload = body
     prog = JobProgress(
         status="running",
@@ -338,7 +336,7 @@ async def batch_edit(request: Request, ds: DatasetDep, body: BatchEditBody) -> J
     if body.match_mode not in ("exact", "regex", "danbooru"):
         raise HTTPException(400, "match_mode 须为 exact / regex / danbooru")
 
-    scores = load_score_json(rt.storage.aesthetic_scores_file) if body.inject_pony_score else {}
+    scores = rt.scoring.aesthetic_scores() if body.inject_pony_score else {}
     payload = body
     prog = JobProgress(
         status="running",

@@ -587,6 +587,7 @@ async def batch_start(
             extra=extra,
             order=order,
             out_dir=out_dir,
+            video_dir=ds.video_dir,
             root=root,
             start_page=start_page,
             progress=prog,

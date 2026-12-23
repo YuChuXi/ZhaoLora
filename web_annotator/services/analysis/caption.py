@@ -34,7 +34,6 @@ from services.analysis.wd14 import (
 )
 from services.core.http import http_session
 from services.core.jobs import JobProgress
-from services.dataset.captions import load_captions, write_captions
 from services.dataset.workdir import WorkDir
 from services.models import CaptionResult, CaptionRule, CaptionRuleGroup, ImageListItem
 from services.tagging.clean import make_tag_matcher, tag_key
@@ -615,8 +614,8 @@ async def run_caption(
     Callers:
         - ``routes/caption.py:start``
     """
-    root = works[0].dataset.root
-    storage = works[0].dataset.storage
+    dataset = works[0].dataset
+    root = dataset.root
     items = [p for work in works for p in work.image_files()]
     if paths is not None:
         items = [p for p in items if p.relative_to(root).as_posix() in paths]
@@ -647,10 +646,8 @@ async def run_caption(
             on_update()
         return CaptionResult(dirs=dir_names)
 
-    stores = {
-        work.path: load_captions(storage.captions_file(work.path))
-        for work in works
-    }
+    stores = {work.path: dataset.captions.load(work) for work in works}
+    work_by_dir = {work.path: work for work in works}
     if force:
         cleared = 0
         touched: set[Path] = set()
@@ -659,7 +656,7 @@ async def run_caption(
                 cleared += 1
                 touched.add(src.parent)
         for parent in touched:
-            write_captions(storage.captions_file(parent), stores[parent])
+            dataset.captions.save(work_by_dir[parent], stores[parent])
         _log(progress, f"已清除 {cleared} 张图片的已有描述")
         if on_update:
             on_update()
@@ -678,7 +675,7 @@ async def run_caption(
     wd14_threshold = min([DEFAULT_THRESHOLD, *thresholds])
     cache: Wd14Cache | None = None
     if _needs_wd14(rules, groups, general_threshold, character_threshold, nsfw_threshold):
-        cache = Wd14Cache(root, Wd14Labels.load())
+        cache = Wd14Cache(dataset, Wd14Labels.load())
         # WD14 推理是 CPU 密集操作, 交给线程执行以免阻塞事件循环; 其内部逐张检查取消
         await asyncio.to_thread(
             cache.populate,
@@ -776,7 +773,7 @@ async def run_caption(
             else:
                 store = stores[src.parent]
                 store[src.name] = captions
-                write_captions(storage.captions_file(src.parent), store)
+                dataset.captions.save(work_by_dir[src.parent], store)
                 progress.done += 1
                 progress.ok += 1
                 _log(progress, f"[{progress.done}/{progress.total}] 完成: {rel}")

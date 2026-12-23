@@ -25,10 +25,9 @@ import numpy as np
 from PIL import Image
 
 from services.analysis.expression import evaluate, extract_concepts, parse, to_uint8
-from services.core.atomic import atomic_save_image
 from services.core.device import register_model
 from services.core.jobs import JobProgress
-from services.state.mask import load_mask
+from services.state.mask import MaskStore
 
 logger = logging.getLogger(__name__)
 
@@ -318,7 +317,7 @@ def run_concept_query(
 @_MODEL.auto_release
 def run_sam3_expression_mask(
     image_rel_paths: list[tuple[str, Path]],
-    mask_dir: Path,
+    masks: MaskStore,
     expression: str,
     *,
     handle: Sam3Handle | None = None,
@@ -337,7 +336,7 @@ def run_sam3_expression_mask(
 
     Args:
         image_rel_paths: ``[(rel, abs_path), ...]`` 相对数据集根路径与绝对路径.
-        mask_dir: 蒙板输出目录.
+        masks: 数据集蒙板存储对象.
         expression: 蒙板表达式, 如 ``(当前蒙板-("白色背景"+"对话气泡"))``.
         handle: SAM3 模型句柄, 由 ``auto_release`` 注入.
         skip_existing: 如果输出文件已存在则跳过.
@@ -367,7 +366,7 @@ def run_sam3_expression_mask(
     skipped = 0
     pending: list[tuple[str, Path]] = []
     for rel, abs_path in image_rel_paths:
-        if skip_existing and (mask_dir / Path(rel).with_suffix(".png")).is_file():
+        if skip_existing and masks.has(rel):
             skipped += 1
         else:
             pending.append((rel, abs_path))
@@ -384,10 +383,10 @@ def run_sam3_expression_mask(
         for start in range(0, len(pending), _BATCH_SIZE):
             batch = pending[start:start + _BATCH_SIZE]
             images = [Image.open(abs_path).convert("RGB") for _rel, abs_path in batch]
-            masks = segment_concept_masks_batch(handle, images, text)
-            for (rel, _abs), mask in zip(batch, masks):
+            batch_masks = segment_concept_masks_batch(handle, images, text)
+            for (rel, _abs), mask in zip(batch, batch_masks):
                 per_rel[rel] = mask
-            del images, masks  # 及时释放图片与前向输出
+            del images, batch_masks  # 及时释放图片与前向输出
         concept_masks[text] = per_rel
 
     # 2) 逐图组装并求值: 成功计入 done, 失败计入 failed, 跳过计入 done 起点
@@ -399,17 +398,14 @@ def run_sam3_expression_mask(
 
         try:
             img_size = Image.open(abs_path).size  # (W, H)
-            default = load_mask(mask_dir, rel, img_size)
+            default = masks.load(rel, img_size)
             if default is None:
                 default = np.full((img_size[1], img_size[0]), 255, dtype=np.uint8)
 
             per_concept = {text: concept_masks[text].get(rel) for text in concepts}
             result = to_uint8(evaluate(ast, per_concept, default))
 
-            out_path = mask_dir / Path(rel).with_suffix(".png")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            # 蒙板恒以单通道 L 模式保存, 与 mask.py:save_mask 契约一致(读取方不兼容其他颜色模式)
-            atomic_save_image(Image.fromarray(result, mode="L"), out_path, "PNG")
+            masks.save(rel, result)
             done += 1
         except Exception as e:
             logger.error("SAM3 处理失败 %s: %s", rel, e)

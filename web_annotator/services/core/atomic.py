@@ -6,27 +6,18 @@
 读-改-写方法用实例锁串行化, 消除并发请求间的丢失更新.
 
 Callers:
+    - ``services/core/storage/file.py:JsonFile``
     - ``services/state/annotator.py:``
     - ``services/state/tasks.py:``
-    - ``services/state/mask_templates.py:``
-    - ``services/state/mask.py:``
-    - ``services/analysis/sort_cache.py:``
+    - ``services/state/mask.py:MaskStore``
     - ``services/analysis/wd14.py:``
-    - ``services/analysis/birefnet.py:``
-    - ``services/analysis/sam3.py:``
     - ``services/tagging/clean.py:``
-    - ``services/tagging/stats.py:``
     - ``services/core/thumbnailer.py:``
     - ``services/core/video_frame.py:``
     - ``services/core/video_scanner.py:``
-    - ``services/online_sources/framework/base.py:``
-    - ``services/online_sources/framework/media.py:``
     - ``services/online_sources/framework/utils.py:``
-    - ``services/online_sources/danbooru/source.py:``
-    - ``services/online_sources/gelbooru/source.py:``
     - ``routes/tag_stats.py:``
     - ``routes/ready.py:``
-    - ``routes/crop.py:``
 """
 
 from __future__ import annotations
@@ -79,18 +70,10 @@ def atomic_write_text(path: Path, text: str) -> None:
         OSError: 写入或替换失败; 失败时目标文件保持原内容, 半截临时文件被清理.
 
     Callers:
-        - ``services/state/annotator.py:StateManager._write``
-        - ``services/state/tasks.py:TaskStore._write``
-        - ``services/state/mask_templates.py:``
-        - ``services/analysis/sort_cache.py:``
+        - ``services/core/storage/file.py:JsonFile.write_text``
         - ``services/analysis/wd14.py:``
         - ``services/tagging/clean.py:``
-        - ``services/tagging/stats.py:``
-        - ``services/core/video_frame.py:VideoFrameStore._write_bitstream``
-        - ``services/online_sources/framework/base.py:SourceClient._write_meta``
         - ``services/online_sources/framework/media.py:``
-        - ``services/online_sources/danbooru/source.py:``
-        - ``services/online_sources/gelbooru/source.py:``
         - ``routes/tag_stats.py:``
         - ``routes/ready.py:``
         - ``routes/crop.py:_record_saved``
@@ -147,11 +130,8 @@ def atomic_save_image(
         OSError: 编码或写入失败; 失败时目标文件保持原内容.
 
     Callers:
-        - ``services/online_sources/framework/utils.py:save_png``
         - ``services/core/thumbnailer.py:Thumbnailer._write``
-        - ``services/state/mask.py:save_mask``
-        - ``services/analysis/birefnet.py:run_birefnet_mask``
-        - ``services/analysis/sam3.py:run_sam3_mask``
+        - ``services/state/mask.py:MaskStore.save``
     """
     buffer = io.BytesIO()
     image.save(buffer, format=format, **params)

@@ -12,7 +12,6 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from routes.deps import jobs, registry
-from services.core.storage import AESTHETIC_REPORT_FILENAME
 from services.dataset.runtime import Dataset
 from services.models import (
     JobSubmitResponse,
@@ -117,16 +116,16 @@ async def list_tasks(
     items: list[TaskCard] = []
     for entry in store.list_entries():
         name = entry.name
-        task_dir = store.root / name
+        layout = store.task_root.dataset(name)
         image_count = entry.image_count if entry.archived else 0
         previews = list(entry.preview_hashes) if entry.archived else []
         report_ready = False
-        if not entry.archived and (task_dir / "main").is_dir():
+        if not entry.archived and layout.main_dir.is_dir():
             rt = await reg.ensure(name)
             images = rt.work_dir("main").images()
             previews = await _preview_hashes(rt, images, 4)
             image_count = rt.image_count()
-            report_ready = (rt.root / AESTHETIC_REPORT_FILENAME).is_file()
+            report_ready = rt.has_aesthetic_report()
         items.append(
             TaskCard(
                 name=name,
@@ -173,11 +172,9 @@ def list_candidates(request: Request) -> TaskCandidatesResponse:
     store = _store(request)
     registered = {e.name for e in store.list_entries()}
     names: list[str] = []
-    if not store.root.is_dir():
+    if not store.task_root.root.is_dir():
         return TaskCandidatesResponse(candidates=names)
-    for child in sorted(store.root.iterdir(), key=lambda p: natural_key(p.name)):
-        if not child.is_dir() or child.name.startswith("."):
-            continue
+    for child in store.task_root.list_dataset_dirs():
         if child.name in registered:
             continue
         try:
@@ -421,8 +418,7 @@ async def archive_task_route(request: Request, name: str) -> JobSubmitResponse:
     entries = {e.name: e for e in store.list_entries()}
     if name not in entries:
         raise HTTPException(404, f"未知任务: {name}")
-    task_dir = store.root / name
-    if not (task_dir / "main").is_dir():
+    if not store.task_root.dataset(name).main_dir.is_dir():
         raise HTTPException(400, "任务目录不存在")
     reg = registry(request)
     rt = await reg.ensure(name)
@@ -483,7 +479,7 @@ async def restore_task_route(request: Request, base: str) -> JobSubmitResponse:
     if item is None:
         raise HTTPException(404, f"归档不存在: {base}")
     task_name, entry = item
-    archive_path = store.storage.packed_dir / f"{entry.archive_base}.7z"
+    archive_path = store.task_root.archive_path(entry.archive_base)
     if not archive_path.is_file():
         raise HTTPException(404, "归档文件缺失")
 
@@ -499,7 +495,7 @@ async def restore_task_route(request: Request, base: str) -> JobSubmitResponse:
         Callers:
             - ``services/core/jobs.py:JobManager._execute``
         """
-        restore_task(archive_path, store.storage, emit)
+        restore_task(archive_path, store.task_root, emit)
         store.clear_archived(task_name)
 
     job_id = await jobs(request).submit(
@@ -524,7 +520,7 @@ def serve_archive_preview(request: Request, base: str, filename: str) -> FileRes
         - ``frontend/src/pages/index/TaskBoard.tsx``
     """
     store = _store(request)
-    f = store.storage.packed_dir / f"{base}.previews" / filename
+    f = store.task_root.archive_preview_path(base, filename)
     if not f.is_file():
         raise HTTPException(404, "预览不存在")
     return FileResponse(f, media_type="image/avif")

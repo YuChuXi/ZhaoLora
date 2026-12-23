@@ -10,7 +10,7 @@
 由 ``SemanticSortCache.__init__`` 自动加载恢复，保证跨会话保留。
 
 Callers:
-    - ``services/dataset/runtime.py:`` : DatasetRegistry 按数据集构建实例
+    - ``services/dataset/runtime.py:`` : Dataset 按数据集构建实例
     - ``routes/tag_stats.py:`` : embedding_query / embedding_history
 """
 
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import time
 
-from services.core.storage import JsonFile
+from services.core.storage.file import JsonFile
 
 # 每个数据集最多保留的排序结果次数
 MAX_ENTRIES = 20
@@ -44,7 +44,7 @@ class SemanticSortCache:
             file (JsonFile): 数据集级缓存文件 ``.semantic_sort_cache.json``.
 
         Callers:
-            - ``services/dataset/runtime.py:Dataset.open``
+            - ``services/dataset/runtime.py:Dataset.__init__``
         """
         self._file = file
         self._entries: dict[str, _Entry] = {}

@@ -302,7 +302,7 @@ def apply_delete(ds: DatasetDep, body: ApplyBody) -> DedupeMoveResponse:
     Callers:
         - ``frontend/src/pages/dedupe/DedupePage.tsx``
     """
-    state_mgr = ds.state_manager
+    state_mgr = ds.state
     if not body.paths:
         raise HTTPException(400, "未选择任何图片")
 

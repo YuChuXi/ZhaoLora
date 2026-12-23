@@ -15,7 +15,6 @@ from PIL import Image
 from routes.deps import DatasetDep, resolve_path
 from services.dataset.crop import clamp_target_size, match_config
 from services.dataset.runtime import Dataset
-from services.core.storage import RESERVED_DIR_NAMES, VIDEO_DIRNAME
 from services.dataset.workdir import WorkDir
 from services.models import (
     CropImageState,
@@ -80,55 +79,11 @@ def _out_dir_for(ds: Dataset, name: str, source: WorkDir) -> Path:
     name = (name or "").strip()
     if not name or not _SAFE_NAME.match(name):
         raise HTTPException(400, "需要合法部位名(如 head / foot)")
-    if name.lower() in RESERVED_DIR_NAMES:
+    if ds.is_reserved_dir(name):
         raise HTTPException(400, f"输出目录不能使用保留名: {name}")
-    if name.lower() == VIDEO_DIRNAME:
-        raise HTTPException(400, "输出目录不能是视频目录: video")
     if source.prefix and name.lower() == source.prefix.lower():
         raise HTTPException(400, f"输出目录不能是源目录: {name}")
-    out_dir = ds.part_dir(name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    return out_dir
-
-
-def _read_crop_meta(ds: Dataset, stem: str) -> CropImageState:
-    """读取单张源图的裁剪输出记录 ``.crops/{stem}.json``.
-
-    Args:
-        ds (Dataset): 当前数据集, 用于定位记录目录.
-        stem (str): 源图文件名 stem.
-
-    Returns:
-        CropImageState: 该图的部位输出记录; 无记录文件时返回空状态.
-
-    Raises:
-        pydantic.ValidationError: 记录文件内容与结构不符时向上传播.
-
-    Callers:
-        - ``routes/crop.py:get_crop_state``
-        - ``routes/crop.py:_record_saved``
-    """
-    meta = ds.storage.crop_meta_file(stem).read_model(CropImageState)
-    return meta if meta is not None else CropImageState(stem=stem)
-
-
-def _record_saved(ds: Dataset, stem: str, saved: list[CropSavedItem]) -> None:
-    """把本轮保存的输出记录写入 ``.crops/{stem}.json`` (读-改-写, 同名部位覆盖).
-
-    记录先写临时文件再原子替换, 不会留下写了一半的记录文件.
-
-    Args:
-        ds (Dataset): 当前数据集, 用于定位记录目录.
-        stem (str): 源图文件名 stem.
-        saved (list[CropSavedItem]): 本轮保存的输出列表, 输出目录名作部位键.
-
-    Callers:
-        - ``routes/crop.py:save_crops``
-    """
-    meta = _read_crop_meta(ds, stem)
-    for item in saved:
-        meta.parts[Path(item.file).parent.name] = CropPartRecord(crop=item.crop, size=item.size)
-    ds.storage.crop_meta_file(stem).write_model(meta)
+    return ds.crops.ensure_part_dir(name)
 
 
 def _resolve_out_path(ds: Dataset, stem: str, part_name: str, source: WorkDir) -> Path:
@@ -155,12 +110,12 @@ def _resolve_out_path(ds: Dataset, stem: str, part_name: str, source: WorkDir) -
         - ``routes/crop.py:save_crops``
     """
     if part_name:
-        out_dir = _out_dir_for(ds, part_name, source)
-        return out_dir / f"{stem}.png"
+        _out_dir_for(ds, part_name, source)
+        return ds.crops.output_path(stem, part_name)
 
-    if source.prefix and source.prefix.lower() == ds.crops_dir.name:
+    if source.prefix and source.prefix.lower() == ds.crops.crops_dir.name:
         raise HTTPException(400, "源目录为 crops 时未命名选区无处可写, 请填写部位名")
-    return ds.crops_dir / f"{stem}.png"
+    return ds.crops.output_path(stem)
 
 
 @router.get("/state")
@@ -187,12 +142,12 @@ def get_crop_state(ds: DatasetDep, path: str = Query(...)) -> CropImageState:
     resolve_path(ds, path)
     stem = Path(path).stem
     source_dir = ds.work_of(path).prefix
-    meta = _read_crop_meta(ds, stem)
+    meta = ds.crops.load(stem)
     parts: dict[str, CropPartRecord] = {}
-    for d in [*ds.list_part_dirs(), ds.crops_dir]:
+    for d in [*ds.crops.part_dirs(), ds.crops.crops_dir]:
         if source_dir and d.name.lower() == source_dir.lower():
             continue
-        if not (d / f"{stem}.png").is_file():
+        if not ds.crops.has_output(stem, d.name):
             continue
         parts[d.name] = meta.parts.get(d.name) or CropPartRecord()
     return CropImageState(stem=stem, parts=parts)
@@ -254,7 +209,7 @@ def get_config(ds: DatasetDep) -> CropPageConfig:
     Callers:
         - ``frontend/src/pages/crop/CropPage.tsx``
     """
-    return CropPageConfig(parts=[p.name for p in ds.list_part_dirs()])
+    return CropPageConfig(parts=[p.name for p in ds.crops.part_dirs()])
 
 
 @router.post("/save")
@@ -300,8 +255,8 @@ def save_crops(ds: DatasetDep, body: SaveCropsBody) -> CropSaveResponse:
 
     if body.no_crop_resize:
         part = (body.part_name or (body.crops[0].name if body.crops else "") or "").strip()
-        out_dir = _out_dir_for(ds, part, source)
-        out_path = out_dir / f"{stem}.png"
+        _out_dir_for(ds, part, source)
+        out_path = ds.crops.output_path(stem, part)
         tmp_path = out_path.with_name(out_path.name + ".tmp")
         img.save(tmp_path, format="PNG")
         staged.append((tmp_path, out_path))
@@ -357,7 +312,7 @@ def save_crops(ds: DatasetDep, body: SaveCropsBody) -> CropSaveResponse:
 
     for tmp_path, out_path in staged:
         tmp_path.replace(out_path)
-    _record_saved(ds, stem, saved)
+    ds.crops.record(stem, saved)
     logger.info("数据集 %s 保存裁剪选区: 源图 %s, 共 %d 个输出",
                 ds.name, rel, len(saved))
     return CropSaveResponse(saved=saved, count=len(saved))

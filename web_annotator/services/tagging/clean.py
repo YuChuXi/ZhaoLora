@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import json
 import random
 import re
 from collections.abc import Callable
@@ -11,10 +10,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from services.core.atomic import atomic_write_text
-from services.core.storage import JsonFile
 from services.core.natural import natural_key
 from services.dataset.workdir import IMAGE_EXTS
 from services.models import TagCleanResult, TagCleanSample
+from services.online_sources.meta import OnlineMetaStore
 
 # 与 tag_key 一致: score_9 → "score 9"
 SCORE_TAG_KEYS = frozenset(f"score {i}" for i in range(10))
@@ -555,14 +554,10 @@ def _lookup_year_tag(txt: Path) -> str | None:
     Callers:
         - ``services/tagging/clean.py:_run_batch_edit``
     """
-    meta_file = next(txt.parent.glob(f".*_meta/{txt.stem}.json"), None)
-    if meta_file is None:
+    post = OnlineMetaStore.find_post(txt.parent, txt.stem)
+    if post is None:
         return None
-    try:
-        posted_at = JsonFile(meta_file, backup=False).read_json().get("posted_at", "")
-    except (OSError, json.JSONDecodeError):
-        # meta 损坏视为缺失, 计入 year_missing 统计而非中断批量任务
-        return None
+    posted_at = post.get("posted_at", "")
     if posted_at[:4].isdigit():
         return f"year {posted_at[:4]}"
     return None

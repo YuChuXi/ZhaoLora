@@ -9,7 +9,7 @@ from pathlib import Path
 
 from services.core.http import http_session
 from services.core.natural import natural_key
-from services.core.storage import TaskStorage
+from services.core.storage import TranslationStore
 from services.models import TagStatRow, TagStatsResult
 from services.tagging.clean import make_tag_matcher, tag_key
 
@@ -55,43 +55,12 @@ def normalize_tag(tag: str, *, lower: bool, underscores: bool) -> str:
     return t
 
 
-def load_translation_map(storage: TaskStorage) -> dict[str, str]:
-    """加载共享翻译缓存 ``datasets/.translation_cache.json``.
-
-    缓存键为原始标签(含下划线), 值为中文译名; 同时写入下划线转空格的小写键
-    以兼容 ``lookup_zh`` 的归一化查询.
-
-    Args:
-        storage (TaskStorage): 任务根存储视图, 缓存文件由布局提供.
-
-    Returns:
-        dict[str, str]: 标签到中文译名的映射; 无缓存或格式非法时返回空字典.
-
-    Callers:
-        - ``routes/tag_stats.py:stats``
-    """
-    cache_file = storage.translation_cache_file
-    if not cache_file.exists():
-        return {}
-    data = cache_file.read_json()
-    if not isinstance(data, dict):
-        return {}
-    out: dict[str, str] = {}
-    for k, v in data.items():
-        if isinstance(k, str) and isinstance(v, str) and k and v:
-            out[k] = v
-            nk = " ".join(k.replace("_", " ").split()).lower()
-            if nk and nk not in out:
-                out[nk] = v
-    return out
-
-
 def lookup_zh(tag: str, zh_map: dict[str, str]) -> str:
     """查标签中文译名, 支持下划线与空格键互换匹配.
 
     Args:
         tag (str): 原始标签.
-        zh_map (dict[str, str]): 翻译缓存(由 ``load_translation_map`` 提供).
+        zh_map (dict[str, str]): 翻译缓存(由 ``TranslationStore.lookup_map`` 提供).
 
     Returns:
         str: 中文译名; 无匹配时返回空字符串.
@@ -240,7 +209,7 @@ def count_tags(
 _TRANSLATE_LOCK = asyncio.Lock()
 
 
-async def translate_missing_tags(tags: list[str], storage: TaskStorage) -> dict[str, str]:
+async def translate_missing_tags(tags: list[str], cache: TranslationStore) -> dict[str, str]:
     """批量翻译标签(en → zh-CN), 写入共享缓存 ``.translation_cache.json``.
 
     经 Google Translate API 批量翻译缺失译名的标签, 合并已有缓存后回写磁盘.
@@ -249,7 +218,7 @@ async def translate_missing_tags(tags: list[str], storage: TaskStorage) -> dict[
 
     Args:
         tags (list[str]): 待翻译的标签列表.
-        storage (TaskStorage): 任务根存储视图, 缓存文件由布局提供.
+        cache (TranslationStore): 任务根共享翻译缓存存储对象.
 
     Returns:
         dict[str, str]: 标签到中文译名的映射(含已有缓存与新翻译).
@@ -260,13 +229,7 @@ async def translate_missing_tags(tags: list[str], storage: TaskStorage) -> dict[
     async with _TRANSLATE_LOCK:
         if not tags:
             return {}
-        cache_file = storage.translation_cache_file
-
-        existing: dict[str, str] = {}
-        if cache_file.exists():
-            data = cache_file.read_json()
-            if isinstance(data, dict):
-                existing = {str(k): str(v) for k, v in data.items() if k and v}
+        existing = cache.raw()
 
         uniq = list(dict.fromkeys(tags))
         missing = [t for t in uniq if t not in existing]
@@ -292,5 +255,5 @@ async def translate_missing_tags(tags: list[str], storage: TaskStorage) -> dict[
             for en, zh in zip(chunk, translations):
                 existing[en] = zh.strip() if zh else en
 
-        cache_file.write_json(existing, indent=2)
+        cache.save(existing)
         return {t: existing[t] for t in uniq if t in existing}

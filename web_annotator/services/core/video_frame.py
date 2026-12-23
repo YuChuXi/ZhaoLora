@@ -26,7 +26,8 @@ from av.codec.context import ThreadType
 from av.video.frame import PictureType
 
 from services.core.atomic import atomic_write_bytes
-from services.core.storage import DatasetStorage, JsonFile
+from services.core.storage import DatasetLayout
+from services.core.storage.file import JsonFile
 from services.core.video_scanner import cover_hash
 from services.dataset.workdir import resolve_under
 from services.models.video import BitstreamTypes
@@ -95,39 +96,25 @@ class VideoFrameStore:
         - ``routes/video.py:``
     """
 
-    def __init__(self, storage: DatasetStorage, out_dir: Path) -> None:
-        """绑定数据集存储与保存帧的输出目录.
+    def __init__(self, layout: DatasetLayout) -> None:
+        """绑定数据集布局与保存帧的输出目录.
 
         Args:
-            storage (DatasetStorage): 数据集存储视图(用于视频定位与位流缓存).
-            out_dir (Path): 保存帧的输出目录(数据集 ``main``).
+            layout (DatasetLayout): 数据集存储布局(提供视频定位、位流缓存与 ``main`` 输出目录).
 
         Returns:
             None
 
         Callers:
-            - ``routes/video.py:_stores``
+            - ``services/dataset/runtime.py:Dataset.video_frames``
         """
-        self.data_dir = storage.root
-        self.out_dir = out_dir
-        self._cache_root = storage.video_cache_dir
+        self.data_dir = layout.root
+        self.out_dir = layout.main_dir
+        self._layout = layout
         # 流帧号几何缓存: (路径, mtime, size) -> _StreamLayout, 避免每次请求重扫首包
         self._layouts: dict[tuple, _StreamLayout] = {}
 
     # ---- 路径与缓存 ----
-
-    def _cache_dir(self, video_rel: str) -> Path:
-        """位流缓存目录.
-
-        Args:
-            video_rel (str): 相对数据集根的视频路径.
-
-        Returns:
-            Path: 位流缓存目录.
-        Callers:
-            - ``services/core/video_frame.py:VideoFrameStore._bitstream_file``
-        """
-        return self._cache_root / cover_hash(video_rel)
 
     def _bitstream_file(self, video_rel: str) -> JsonFile:
         """位流缓存文件对象.
@@ -142,7 +129,7 @@ class VideoFrameStore:
             - ``services/core/video_frame.py:VideoFrameStore.load_bitstream``
             - ``services/core/video_frame.py:VideoFrameStore.save_bitstream``
         """
-        return JsonFile(self._cache_dir(video_rel) / "bitstream.json", backup=False)
+        return self._layout.video_bitstream_file(cover_hash(video_rel))
 
     def load_bitstream(self, video_rel: str) -> BitstreamTypes:
         """读取已持久化的紧凑帧位流; 无则返回空位流.

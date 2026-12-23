@@ -13,9 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from services.core.atomic import atomic_write_bytes, atomic_write_text
-from services.core.storage import JsonFile
 from services.core.http import http_session
-from services.core.natural import natural_key
 from services.core.video_scanner import VIDEO_EXTS
 from services.dataset.sidecar import sidecar_paths
 from services.models import BooruDownloadResult, BooruPost, BooruUndownloadResult
@@ -25,6 +23,7 @@ from services.online_sources.framework.base import (
     build_caption,
     file_stem,
 )
+from services.online_sources.meta import OnlineMetaStore
 
 logger = logging.getLogger(__name__)
 
@@ -70,10 +69,11 @@ def remove_download(
         tags_path.unlink()
         removed.append(tags_path.name)
 
-    meta_path = out_dir / src.meta_subdir / f"{pid}.json"
+    meta_store = OnlineMetaStore(out_dir, src.meta_subdir)
+    meta_path = meta_store.path(pid)
     if meta_path.is_file():
         meta_path.unlink()
-        removed.append(f"{src.meta_subdir}/{pid}.json")
+        removed.append(meta_path.relative_to(out_dir).as_posix())
 
     for path in sidecar_paths(out_dir, stem):
         path.unlink()
@@ -250,13 +250,11 @@ async def regenerate_captions(
     for src in SOURCES.values():
         if not src.writes_caption:
             continue  # 不产出标注的来源(如 pixiv/bilibili/x)无 txt 可重生成
-        meta_dir = out_dir / src.meta_subdir
-        if not meta_dir.is_dir():
-            continue
+        meta_store = OnlineMetaStore(out_dir, src.meta_subdir)
 
-        for meta_file in sorted(meta_dir.glob("*.json"), key=lambda p: natural_key(p.name)):
+        for meta_file in meta_store.files():
             try:
-                raw = JsonFile(meta_file, backup=False).read_json()
+                raw = meta_store.read(meta_file)
             except (json.JSONDecodeError, OSError) as exc:
                 logger.warning("元数据文件不可读, 跳过: %s (%s)", meta_file, exc)
                 continue

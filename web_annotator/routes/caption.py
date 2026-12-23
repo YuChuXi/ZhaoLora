@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -15,7 +14,7 @@ from services.analysis.caption import (
     openai_status,
     run_caption,
 )
-from services.dataset.captions import load_captions, write_captions
+from services.dataset.workdir import WorkDir
 from services.analysis.wd14 import DEFAULT_THRESHOLD
 from services.core.jobs import EmitFn, JobProgress
 from services.models import (
@@ -85,21 +84,21 @@ def delete_many(ds: DatasetDep, body: CaptionDeleteBody) -> CaptionDeleteRespons
     Callers:
         - ``frontend/src/pages/caption/CaptionPage.tsx``
     """
-    stores: dict[Path, dict[str, list[str]]] = {}
+    stores: dict[str, tuple[WorkDir, dict[str, list[str]]]] = {}
     deleted = 0
     for raw in body.paths:
         rel = raw.replace("\\", "/").lstrip("/")
         img_abs = resolve_path(ds, rel)
         if not img_abs.is_file():
             raise HTTPException(404, f"图片不存在: {rel}")
-        store = stores.setdefault(
-            img_abs.parent,
-            load_captions(ds.storage.captions_file(img_abs.parent)),
-        )
+        work = ds.work_of(rel)
+        if work.name not in stores:
+            stores[work.name] = (work, ds.captions.load(work))
+        store = stores[work.name][1]
         if store.pop(img_abs.name, None) is not None:
             deleted += 1
-    for parent, store in stores.items():
-        write_captions(ds.storage.captions_file(parent), store)
+    for work, store in stores.values():
+        ds.captions.save(work, store)
     logger.info(
         "批量删描述 dataset=%s 请求=%d 实际删除=%d", ds.name, len(body.paths), deleted
     )

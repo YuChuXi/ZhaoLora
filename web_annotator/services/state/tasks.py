@@ -16,8 +16,8 @@ import time
 
 from services.core.atomic import locked
 from services.core.natural import natural_key
-from services.core.storage import TASK_ROOT_RESERVED, TaskStorage
-from services.models import TaskEntry, TaskInfo, TaskListFile
+from services.core.storage import TASK_ROOT_RESERVED, TaskRoot
+from services.models import TaskEntry, TaskInfo
 
 # 任务名即任务根目录名, 仅限制文件系统保留符号与控制字符; 中文、空格、括号、
 # 连字符等其余字符放行. 前端 URL 统一 encodeURIComponent, TOML 以引号字符串
@@ -71,11 +71,11 @@ class TaskStore:
         - ``routes/meta.py:list_datasets``
     """
 
-    def __init__(self, storage: TaskStorage) -> None:
-        """绑定任务根存储.
+    def __init__(self, task_root: TaskRoot) -> None:
+        """绑定任务根对象.
 
         Args:
-            storage (TaskStorage): 任务根存储视图, 清单文件位于其 ``.annotator_tasks.json``.
+            task_root (TaskRoot): 任务根对象, 持有任务清单存储与数据集布局.
 
         Returns:
             None
@@ -83,8 +83,7 @@ class TaskStore:
         Callers:
             - ``server.py:lifespan``
         """
-        self.storage = storage
-        self.root = storage.root
+        self.task_root = task_root
         self._lock = threading.Lock()
         self.tasks = self._load()
 
@@ -102,10 +101,7 @@ class TaskStore:
         Callers:
             - ``services/state/tasks.py:TaskStore.__init__``
         """
-        data = self.storage.tasks_file.read_model(TaskListFile)
-        if data is None:
-            return {}
-        return {e.name: e for e in data.tasks}
+        return {entry.name: entry for entry in self.task_root.tasks.load()}
 
     def _write(self) -> None:
         """把内存中的任务清单原子写入磁盘并自动归档旧版本.
@@ -124,7 +120,7 @@ class TaskStore:
             - ``services/state/tasks.py:TaskStore.set_note``
             - ``services/state/tasks.py:TaskStore.set_trigger_word``
         """
-        self.storage.tasks_file.write_model(TaskListFile(tasks=list(self.tasks.values())))
+        self.task_root.tasks.save(self.tasks.values())
 
     @locked
     def list_entries(self) -> list[TaskInfo]:
@@ -177,14 +173,12 @@ class TaskStore:
         name = validate_task_name(name)
         if name in self.tasks:
             raise ValueError(f"任务已存在: {name}")
-        dataset = self.storage.dataset(name)
-        task_root = dataset.root
-        dataset.main_dir.mkdir(parents=True, exist_ok=True)
-        dataset.mask_dir.mkdir(parents=True, exist_ok=True)
+        layout = self.task_root.dataset(name)
+        layout.ensure_dirs()
         min_order = min((e.sort_order for e in self.tasks.values()), default=1)
         self.tasks[name] = TaskEntry(name=name, completed=False, created=int(time.time()), sort_order=min_order - 1)
         self._write()
-        return TaskInfo(name=name, completed=False, root=str(task_root), note="", trigger_word="", sort_order=min_order - 1)
+        return TaskInfo(name=name, completed=False, root=str(layout.root), note="", trigger_word="", sort_order=min_order - 1)
 
     @locked
     def set_completed(self, name: str, completed: bool) -> TaskInfo:

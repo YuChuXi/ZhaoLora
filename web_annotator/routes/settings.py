@@ -4,7 +4,7 @@
 ``datasets/`` 下, 存放跨任务通用的输入参数习惯; 数据集层在
 ``datasets/xxx/`` 下, 存放任务特有的参数(目录选择、描述规则、裁剪部位).
 读取返回两层按键合并的结果, 数据集键覆盖全局同键; 写入按键合并、同键
-整体替换, 详见 ``services/dataset/settings.py``.
+整体替换, 详见 ``services/core/storage/stores.py:DatasetSettings``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import Any
 from fastapi import APIRouter
 
 from routes.deps import DatasetDep, RegistryDep
-from services.dataset.settings import load_settings, update_settings
 
 router = APIRouter(tags=["settings"])
 global_router = APIRouter(tags=["settings"])
@@ -37,15 +36,7 @@ async def read_settings(ds: DatasetDep) -> dict:
     Callers:
         - ``frontend/src/app/AppShell.tsx`` : 页面启动时加载.
     """
-    task_file = ds.storage.task.settings_file
-    dataset_file = ds.storage.settings_file
-
-    def merged() -> dict:
-        data = load_settings(task_file)
-        data.update(load_settings(dataset_file))
-        return data
-
-    return {"settings": await asyncio.to_thread(merged)}
+    return {"settings": await asyncio.to_thread(ds.settings.effective)}
 
 
 @router.put("/settings")
@@ -66,7 +57,7 @@ async def write_settings(ds: DatasetDep, patch: dict[str, Any]) -> dict:
         - ``frontend/src/app/AppShell.tsx`` : 保存目录选择、描述规则、裁剪部位.
     """
     async with ds.settings_lock:
-        data = await asyncio.to_thread(update_settings, ds.storage.settings_file, patch)
+        data = await asyncio.to_thread(ds.settings.update, patch)
     return {"settings": data}
 
 
@@ -80,7 +71,7 @@ async def read_global_settings(reg: RegistryDep) -> dict:
     Callers:
         - ``frontend/src/pages/index/TaskBoard.tsx`` : 导入旧设置前读取现值合并.
     """
-    return {"settings": await asyncio.to_thread(load_settings, reg.storage.settings_file)}
+    return {"settings": await asyncio.to_thread(reg.task_root.settings.load)}
 
 
 @global_router.put("/api/settings")
@@ -102,5 +93,5 @@ async def write_global_settings(reg: RegistryDep, patch: dict[str, Any]) -> dict
         - ``frontend/src/pages/index/TaskBoard.tsx`` : 导入旧版全局参数.
     """
     async with reg.settings_lock:
-        data = await asyncio.to_thread(update_settings, reg.storage.settings_file, patch)
+        data = await asyncio.to_thread(reg.task_root.settings.update, patch)
     return {"settings": data}

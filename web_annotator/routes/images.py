@@ -9,9 +9,9 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from services.analysis.similarity import ColorIndex, fingerprint_file
+from services.core.thumbnailer import image_size
 from services.dataset.listing import VIEWS, build_items
 from services.dataset.runtime import Dataset
-from services.dataset.workdir import resolve_under
 from services.models import (
     DirsResponse,
     ImageListItem,
@@ -61,7 +61,7 @@ def _resolve_image(ds: Dataset, rel: str) -> Path:
     main = resolve_path(ds, rel)
     if main.is_file():
         return main
-    trash = resolve_under(ds.trash_dir, rel)
+    trash = ds.trash_path(rel)
     if trash.is_file():
         return trash
     raise HTTPException(404, "文件不存在")
@@ -124,7 +124,7 @@ async def similar_images(
 
     work = ds.work_of(rel)
 
-    state = ds.state_manager.get()
+    state = ds.state.get()
     selected = set(state.selected.keys())
     trashed_state = set(state.trashed.keys())
     candidates = [img.rel for img in work.images() if img.rel not in trashed_state]
@@ -135,7 +135,7 @@ async def similar_images(
     thumb_map = {c: ds.thumbnailer.get_path(c) for c in candidates}
     idx.ensure_many(ds.root, candidates, thumb_map)
 
-    q_thumb = ds.thumbnailer.get_path(rel) if (ds.root / rel).is_file() else None
+    q_thumb = ds.thumbnailer.get_path(rel) if ds.resolve(rel).is_file() else None
     if q_thumb is not None and q_thumb.is_file():
         q = fingerprint_file(q_thumb)
     else:
@@ -143,7 +143,7 @@ async def similar_images(
     if q is None:
         return SimilarResponse(path=rel, similar=[])
 
-    main_q = ds.root / rel
+    main_q = ds.resolve(rel)
     if main_q.is_file():
         idx.put(rel, main_q.stat().st_mtime, q)
 
@@ -152,7 +152,7 @@ async def similar_images(
     out: list[SimilarItem] = []
     for sim_rel, dist in hits:
         await ds.thumbnailer.ensure_async(sim_rel)
-        w, h = image_size(ds.root / sim_rel)
+        w, h = image_size(ds.resolve(sim_rel))
         out.append(
             SimilarItem(
                 path=sim_rel,

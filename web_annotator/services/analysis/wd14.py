@@ -18,13 +18,15 @@ from PIL import Image
 from services.core.atomic import atomic_write_bytes, atomic_write_text
 from services.core.device import register_model
 from services.core.jobs import JobProgress
-from services.core.storage import WD14_META_DIRNAME, task_storage_from_env
+from services.core.storage import WD14_META_DIRNAME, task_root_from_env
 from services.dataset.sidecar import SidecarSource, register_sidecar
 from services.dataset.workdir import WorkDir
 from services.online_sources.framework.utils import _GENDER_TAGS
 
 if TYPE_CHECKING:
     from onnxruntime import InferenceSession
+
+    from services.dataset.runtime import Dataset
 
 DEFAULT_THRESHOLD = 0.1
 
@@ -322,18 +324,17 @@ def _model_fingerprint(onnx_path: Path, csv_path: Path) -> str:
             "mtime_ns": csv_path.stat().st_mtime_ns,
         },
     }
-    cache_file = task_storage_from_env().wd14_model_file
-    if cache_file.exists():
-        cached = cache_file.read_json()
-        if cached.get("files") == files:
-            return str(cached["fingerprint"])
+    cache = task_root_from_env().model_fingerprint
+    cached = cache.cached(files)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256()
     for path in (onnx_path, csv_path):
         with path.open("rb") as f:
             for chunk in iter(lambda: f.read(8 << 20), b""):
                 digest.update(chunk)
     fingerprint = digest.hexdigest()[:16]
-    cache_file.write_json({"files": files, "fingerprint": fingerprint}, indent=2)
+    cache.store(files, fingerprint)
     return fingerprint
 
 
@@ -543,13 +544,13 @@ _MODEL = register_model(Wd14Model.load, Wd14Model.close, Wd14Model.retarget)
 
 
 class Wd14Cache:
-    """与图片同目录的 WD14 推理缓存.
+    """数据集对象的 WD14 推理缓存.
 
     缓存按模型指纹分目录, 每张图保存整条输出概率向量; 取标签的阈值在读取时
     决定, 因此更换阈值只需重新取用, 不必重新推理.
 
     Attributes:
-        root (Path): 数据集根目录.
+        dataset (Dataset): 所属数据集对象.
         labels (Wd14Labels): 标签表与模型身份.
 
     Callers:
@@ -560,18 +561,18 @@ class Wd14Cache:
         - ``routes/scoring.py:dirs`` : 统计缓存覆盖.
     """
 
-    def __init__(self, root: Path, labels: Wd14Labels) -> None:
-        """初始化目录缓存句柄.
+    def __init__(self, dataset: "Dataset", labels: Wd14Labels) -> None:
+        """初始化数据集缓存句柄.
 
         Args:
-            root (Path): 数据集根目录.
+            dataset (Dataset): 所属数据集对象.
             labels (Wd14Labels): 标签表与模型身份.
 
         Callers:
             - ``services/analysis/wd14.py:run_batch``
             - ``services/analysis/caption.py:run_caption``
         """
-        self.root = root
+        self.dataset = dataset
         self.labels = labels
 
     def path(self, src: Path) -> Path:
@@ -590,7 +591,8 @@ class Wd14Cache:
             - ``services/analysis/wd14.py:Wd14Cache.missing``
             - ``services/analysis/wd14.py:Wd14Cache.populate``
         """
-        return src.parent / WD14_META_DIRNAME / self.labels.fingerprint / f"{src.stem}.npy"
+        work = self.dataset.work_of(self.rel(src))
+        return work.meta_path(WD14_META_DIRNAME, self.labels.fingerprint, f"{src.stem}.npy")
 
     def missing(self, images: Iterable[Path]) -> list[Path]:
         """筛出推理缓存缺失的图片.
@@ -775,7 +777,7 @@ class Wd14Cache:
             - ``services/analysis/wd14.py:Wd14Cache.refresh``
             - ``services/analysis/wd14.py:run_batch``
         """
-        return src.relative_to(self.root).as_posix()
+        return src.relative_to(self.dataset.root).as_posix()
 
 
 def model_ready() -> tuple[bool, str]:
@@ -829,7 +831,6 @@ def run_batch(
     Callers:
         - ``routes/tagging.py:start``
     """
-    root = works[0].dataset.root
     items = [p for work in works for p in work.image_files()]
     progress.total = len(items)
     progress.done = 0
@@ -856,7 +857,7 @@ def run_batch(
             on_update()
         return
 
-    cache = Wd14Cache(root, handle.labels)
+    cache = Wd14Cache(works[0].dataset, handle.labels)
     pending = [
         src for src in items if force or not src.with_suffix(".txt").exists()
     ]
@@ -961,9 +962,8 @@ def build_cache(
     Callers:
         - ``routes/scoring.py:start_cache``
     """
-    root = works[0].dataset.root
     items = [p for work in works for p in work.image_files()]
-    cache = Wd14Cache(root, Wd14Labels.load())
+    cache = Wd14Cache(works[0].dataset, Wd14Labels.load())
     pending = cache.missing(items)
     progress.total = len(items)
     progress.done = progress.skipped = len(items) - len(pending)

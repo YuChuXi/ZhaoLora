@@ -1,6 +1,7 @@
 """标注状态与回收站文件移动.
 
-状态文件与 ``.trash`` 位于数据集根, 路径与读写统一由 ``DatasetStorage`` 提供.
+状态数据经数据集对象的 ``AnnotatorStateStore`` 读写, 回收站目录由数据集对象
+提供; 业务路由通过 ``Dataset.state`` 获取本对象.
 """
 
 from __future__ import annotations
@@ -9,43 +10,62 @@ import shutil
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from services.core.atomic import locked
-from services.core.storage import DatasetStorage
 from services.dataset.sidecar import sidecar_paths
 from services.dataset.workdir import IMAGE_EXTS, resolve_under
 from services.models import AnnotatorState
+
+if TYPE_CHECKING:
+    from services.dataset.runtime import Dataset
 
 
 class StateManager:
     """管理选中状态, 并将文件在数据目录与回收站之间移动.
 
-    状态读改写方法经 ``locked`` 装饰器用实例锁串行化, 写入经统一元数据文件
-    抽象原子替换, 并发请求不会交错损坏状态文件.
+    状态读改写方法经 ``locked`` 装饰器用实例锁串行化, 写入经统一存储对象的
+    原子替换完成, 并发请求不会交错损坏状态文件.
 
     Callers:
-        - ``services/dataset/runtime.py:Dataset.open``
+        - ``services/dataset/runtime.py:Dataset.__init__``
     """
 
-    def __init__(self, storage: DatasetStorage) -> None:
-        """绑定数据集存储视图.
+    def __init__(self, dataset: "Dataset") -> None:
+        """绑定所属数据集对象.
 
         Args:
-            storage (DatasetStorage): 数据集存储视图, 状态文件与回收站由布局派生.
+            dataset (Dataset): 数据集对象, 提供根目录、回收站与状态存储.
 
         Returns:
             None
 
         Callers:
-            - ``services/dataset/runtime.py:Dataset.open``
+            - ``services/dataset/runtime.py:Dataset.__init__``
         """
-        self.data_dir = storage.root
-        self.state_file = storage.state_file
-        self.trash_dir = storage.trash_dir
+        self._dataset = dataset
         self._lock = threading.Lock()
 
+    @property
+    def _data_dir(self) -> Path:
+        """数据集根目录.
+
+        Returns:
+            Path: 数据集根的绝对路径.
+        """
+        return self._dataset.root
+
+    @property
+    def _trash_dir(self) -> Path:
+        """回收站目录.
+
+        Returns:
+            Path: 数据集根的 ``.trash`` 目录.
+        """
+        return self._dataset.trash_dir
+
     def _read(self) -> AnnotatorState:
-        """读取状态文件.
+        """读取标注状态.
 
         Returns:
             AnnotatorState: 当前状态; 文件不存在时为空状态.
@@ -54,20 +74,21 @@ class StateManager:
             ValidationError: JSON 结构不符合模型.
             json.JSONDecodeError: 文件不是合法 JSON.
             OSError: 读取失败.
+
         Callers:
             - ``services/state/annotator.py:StateManager.get``
         """
-        state = self.state_file.read_model(AnnotatorState)
-        return state if state is not None else AnnotatorState()
+        return self._dataset.state_store.load()
 
     def _write(self, state: AnnotatorState) -> None:
-        """将状态写入 JSON 文件 (临时文件写入后原子替换, 不会留下写了一半的文件).
+        """写入标注状态并自动归档旧版本.
 
         Args:
             state (AnnotatorState): 待写入的状态对象.
 
         Returns:
             None
+
         Callers:
             - ``services/state/annotator.py:StateManager.apply_delete``
             - ``services/state/annotator.py:StateManager.deselect_all``
@@ -75,7 +96,7 @@ class StateManager:
             - ``services/state/annotator.py:StateManager.select_all``
             - ``services/state/annotator.py:StateManager.toggle``
         """
-        self.state_file.write_model(state)
+        self._dataset.state_store.save(state)
 
     def get(self) -> AnnotatorState:
         """返回当前标注状态.
@@ -182,15 +203,15 @@ class StateManager:
             - ``routes/dedupe.py:apply_delete``
         """
         state = self.get()
-        self.trash_dir.mkdir(parents=True, exist_ok=True)
-        data_root = self.data_dir.resolve()
-        trash_root = self.trash_dir.resolve()
+        self._trash_dir.mkdir(parents=True, exist_ok=True)
+        data_root = self._data_dir.resolve()
+        trash_root = self._trash_dir.resolve()
 
         moved = 0
         for rel_path in paths:
-            src = resolve_under(self.data_dir, rel_path)
+            src = resolve_under(self._data_dir, rel_path)
             rel_path = src.relative_to(data_root).as_posix()
-            dst = resolve_under(self.trash_dir, rel_path)
+            dst = resolve_under(self._trash_dir, rel_path)
             if not src.is_file():
                 raise FileNotFoundError(rel_path)
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -226,15 +247,15 @@ class StateManager:
             - ``routes/annotations.py:restore``
         """
         state = self.get()
-        data_root = self.data_dir.resolve()
+        data_root = self._data_dir.resolve()
 
         restored = 0
         for rel_path in paths:
             if rel_path not in state.trashed:
                 continue
-            src = resolve_under(self.trash_dir, rel_path)
-            rel_path = src.relative_to(self.trash_dir.resolve()).as_posix()
-            dst = resolve_under(self.data_dir, rel_path)
+            src = resolve_under(self._trash_dir, rel_path)
+            rel_path = src.relative_to(self._trash_dir.resolve()).as_posix()
+            dst = resolve_under(self._data_dir, rel_path)
             if not src.is_file():
                 del state.trashed[rel_path]
                 restored += 1
@@ -303,6 +324,7 @@ class StateManager:
             - ``services/state/annotator.py:StateManager._move_sidecar_files``
         """
         from services.online_sources import detect_source
+        from services.online_sources.meta import OnlineMetaStore
 
         for path in sidecar_paths(parent, stem):
             rel = path.relative_to(parent).as_posix()
@@ -315,7 +337,7 @@ class StateManager:
         if result is None:
             return
         src_name, pid = result
-        meta_src = parent / f".{src_name}_meta" / f"{pid}.json"
+        meta_src = OnlineMetaStore(parent, f".{src_name}_meta").path(pid)
         if not meta_src.is_file():
             return
         meta_rel = f"{rel_parent}/.{src_name}_meta/{pid}.json" if rel_parent not in ("", ".") else f".{src_name}_meta/{pid}.json"

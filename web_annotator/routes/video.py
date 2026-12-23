@@ -27,7 +27,6 @@ from services.core.video_scanner import (
     scan_videos,
 )
 from services.dataset.runtime import Dataset
-from services.core.storage import VIDEO_DIRNAME
 from services.models import (
     FrameSaveBody,
     FrameSaveResponse,
@@ -42,32 +41,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["video"])
 
 
-def _services(ds: Dataset) -> tuple[Path, bool]:
-    """取当前数据集根并确保 video / main 目录存在.
+def _stores(ds: Dataset) -> VideoFrameStore:
+    """构造绑定当前数据集的视频帧服务.
 
     Args:
         ds (Dataset): 当前数据集.
 
     Returns:
-        ``(root, is_ready)``; 数据集无 video 目录时 ``is_ready`` 为 False.
-
-    Callers:
-        - ``routes/video.py:list_videos``
-    """
-    root = ds.root
-    if not ds.storage.video_dir.is_dir():
-        return root, False
-    return root, True
-
-
-def _stores(ds: Dataset):
-    """构造视频帧服务与封面缓存目录.
-
-    Args:
-        ds (Dataset): 当前数据集.
-
-    Returns:
-        ``(VideoFrameStore, cover_dir)``.
+        VideoFrameStore: 视频帧读取、保存与位流缓存服务.
 
     Callers:
         - ``routes/video.py:video_detail``
@@ -77,8 +58,7 @@ def _stores(ds: Dataset):
         - ``routes/video.py:delete_frame``
         - ``routes/video.py:start_analysis``
     """
-    main_dir = ds.work_dir("main").path
-    return VideoFrameStore(ds.storage, main_dir), ds.storage.video_cover_dir
+    return ds.video_frames()
 
 
 @router.get("/videos")
@@ -95,11 +75,10 @@ async def list_videos(
         - ``frontend/src/filter/useFilterPage.ts`` 视频来源
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` A/D 视频切换
     """
-    root, ready = _services(ds)
-    if not ready:
+    if not ds.video_dir.is_dir():
         return []
     items = await asyncio.to_thread(
-        scan_videos, ds.storage.video_dir, path_prefix=VIDEO_DIRNAME, probe=probe,
+        scan_videos, ds.video_dir, path_prefix=ds.video_dir.name, probe=probe,
     )
     for item in items:
         item.cover_hash = cover_hash(item.path)
@@ -117,7 +96,7 @@ async def video_cover(
         - ``frontend/src/filter/useFilterPage.ts`` 视频卡片封面
     """
     video_path = resolve_path(ds, path)
-    cover_dir = ds.storage.video_cover_dir
+    cover_dir = ds.video_cover_dir
     try:
         cover = await asyncio.to_thread(ensure_cover, video_path, cover_dir, path)
     except VideoScanError as e:
@@ -140,7 +119,7 @@ async def video_detail(
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 加载视频详情
     """
     resolve_path(ds, path)  # 校验路径合法
-    store, _ = _stores(ds)
+    store = _stores(ds)
     w, h, dur, total = probe_video(resolve_path(ds, path))
     return VideoDetail(
         path=path,
@@ -167,7 +146,7 @@ async def video_frame(
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 缩略图条
     """
     resolve_path(ds, path)
-    store, _ = _stores(ds)
+    store = _stores(ds)
     try:
         data = await asyncio.to_thread(
             store.frame_bytes, path, index, fmt="jpg", max_size=size
@@ -198,7 +177,7 @@ async def video_segment(
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 主预览 WebCodecs 解码
     """
     resolve_path(ds, path)
-    store, _ = _stores(ds)
+    store = _stores(ds)
     if end < start:
         raise HTTPException(400, "end 不能小于 start")
     try:
@@ -224,7 +203,7 @@ async def save_frame(ds: DatasetDep, body: FrameSaveBody) -> FrameSaveResponse:
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 左键/存帧按钮
     """
     resolve_path(ds, body.path)
-    store, _ = _stores(ds)
+    store = _stores(ds)
     try:
         await asyncio.to_thread(store.save_frame, body.path, body.index)
     except VideoFrameError as e:
@@ -245,7 +224,7 @@ async def delete_frame(ds: DatasetDep, body: FrameSaveBody) -> FrameSaveResponse
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 右键/删帧按钮
     """
     resolve_path(ds, body.path)
-    store, _ = _stores(ds)
+    store = _stores(ds)
     await asyncio.to_thread(store.remove_frame, body.path, body.index)
     saved = store.saved_indices(body.path)
     logger.info(
@@ -265,7 +244,7 @@ async def start_analysis(request: Request, ds: DatasetDep, path: str = Query(...
         - ``frontend/src/pages/video-extract/VideoExtractPage.tsx`` 帧类型分析按钮
     """
     resolve_path(ds, path)
-    store, _ = _stores(ds)
+    store = _stores(ds)
     _w, _h, _dur, total = probe_video(resolve_path(ds, path.lstrip("/")))
     if total <= 0:
         raise HTTPException(400, "视频无法读取或总帧数为 0")

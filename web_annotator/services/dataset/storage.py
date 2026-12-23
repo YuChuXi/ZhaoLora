@@ -8,6 +8,9 @@
 任务根层把归档、运行日志、在线图源缩略图缓存、元数据备份、任务根文件与数据集
 分开统计, 未登记目录同样列出.
 
+存储布局由 ``services/core/storage/`` 的 ``TaskRoot`` / ``DatasetLayout`` 提供,
+本模块只负责磁盘占用统计.
+
 Callers:
     - ``routes/storage.py:`` : 全局存储扫描长任务.
 """
@@ -37,8 +40,8 @@ from services.core.storage import (
     VIDEO_COVER_DIRNAME,
     VIDEO_DIRNAME,
     WD14_META_DIRNAME,
-    DatasetStorage as DatasetStorageLayout,
-    TaskStorage,
+    DatasetLayout,
+    TaskRoot,
 )
 from services.dataset.workdir import IMAGE_EXTS
 from services.models.storage import DatasetStorage, StorageCategory, StorageItem, StorageReport
@@ -327,11 +330,11 @@ def _category_sort_key(key: str) -> int:
     return _CATEGORY_ORDER.index(key) if key in _CATEGORY_ORDER else len(_CATEGORY_ORDER)
 
 
-def measure_dataset(storage: DatasetStorageLayout, registered: bool) -> DatasetStorage:
+def measure_dataset(layout: DatasetLayout, registered: bool) -> DatasetStorage:
     """统计单个数据集根下各类别的占用.
 
     Args:
-        storage (DatasetStorageLayout): 数据集存储视图.
+        layout (DatasetLayout): 数据集存储布局.
         registered (bool): 是否已在任务清单中登记.
 
     Returns:
@@ -343,8 +346,8 @@ def measure_dataset(storage: DatasetStorageLayout, registered: bool) -> DatasetS
     Callers:
         - ``services/dataset/storage.py:scan_storage``
     """
-    name = storage.name
-    root = storage.root
+    name = layout.name
+    root = layout.root
     buckets: dict[str, _Usage] = {}
     items: dict[str, dict[str, _Usage]] = {}
     labels: dict[str, str] = {}
@@ -413,7 +416,7 @@ def measure_dataset(storage: DatasetStorageLayout, registered: bool) -> DatasetS
 
 
 def scan_storage(
-    storage: TaskStorage,
+    task_root: TaskRoot,
     registered_names: set[str],
     *,
     progress: Callable[[str, int, int], None] | None = None,
@@ -425,7 +428,7 @@ def scan_storage(
     任务根文件与隐藏杂项归入保留项. 每开始一个数据集调用一次 ``progress``.
 
     Args:
-        storage (TaskStorage): 任务根存储视图.
+        task_root (TaskRoot): 任务根对象.
         registered_names (set[str]): 任务清单中已登记的数据集名.
         progress (Callable[[str, int, int], None] | None): 进度回调
             ``(当前数据集名, 已完成数, 总数)``.
@@ -440,7 +443,7 @@ def scan_storage(
     Callers:
         - ``routes/storage.py:scan``
     """
-    root = storage.root
+    root = task_root.root
     reserved_usage: dict[str, _Usage] = {}
     dataset_entries: list[os.DirEntry[str]] = []
     with os.scandir(root) as iterator:
@@ -472,7 +475,7 @@ def scan_storage(
         if cancelled is not None and cancelled():
             break
         datasets.append(
-            measure_dataset(storage.dataset(entry.name), entry.name in registered_names)
+            measure_dataset(task_root.dataset(entry.name), entry.name in registered_names)
         )
         if progress is not None:
             progress(entry.name, index + 1, total)

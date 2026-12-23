@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from services.core.atomic import atomic_save_image
-from services.core.storage import NON_BROWSABLE_DIRS, DatasetStorage
+from services.core.storage import DatasetLayout, NON_BROWSABLE_DIRS
 
 DEFAULT_SIZE = 1280  # 长边像素(与 server --thumbnail-size 默认一致)
 DEFAULT_QUALITY = 50  # AVIF 质量 (0-100)
@@ -67,27 +67,27 @@ class Thumbnailer:
     """AVIF 缩略图管理器. 
 
     Callers:
-        - ``services/dataset/runtime.py:DatasetRegistry.ensure``
+        - ``services/dataset/runtime.py:Dataset.__init__``
     """
 
     def __init__(
         self,
-        storage: DatasetStorage,
+        layout: DatasetLayout,
         size: int = DEFAULT_SIZE,
         quality: int = DEFAULT_QUALITY,
     ) -> None:
-        """绑定数据集存储与生成参数.
+        """绑定数据集布局与生成参数.
 
         Args:
-            storage (DatasetStorage): 数据集存储视图, 缩略图缓存置于其 ``.thumbnails/``.
+            layout (DatasetLayout): 数据集存储布局, 缩略图缓存置于其 ``.thumbnails/``.
             size (int): 缩略图长边像素数.
             quality (int): AVIF 质量参数 (0-100).
 
         Callers:
-            - ``services/dataset/runtime.py:Dataset.open``
+            - ``services/dataset/runtime.py:Dataset.__init__``
         """
-        self.data_dir = storage.root
-        self.thumb_dir = storage.thumbs_dir
+        self.data_dir = layout.root
+        self.thumb_dir = layout.thumbs_dir
         self.size = int(size)
         self.quality = quality
         self.thumb_dir.mkdir(parents=True, exist_ok=True)
@@ -191,8 +191,24 @@ class Thumbnailer:
         Callers:
             - ``services/core/thumbnailer.py:Thumbnailer.exists``
             - ``services/core/thumbnailer.py:Thumbnailer.generate``
+            - ``services/state/archiver.py:archive_task``
+            - ``routes/alpha_paint.py:serve_mask_preview``
         """
         return self.thumb_dir / f"{self.hash_for(image_rel_path)}.avif"
+
+    def mask_preview_path(self, image_rel_path: str) -> Path:
+        """获取蒙板合成预览缓存的绝对路径.
+
+        Args:
+            image_rel_path (str): 相对数据集根的图片路径.
+
+        Returns:
+            Path: 缓存文件路径(``.thumbnails/<hash>_mask.avif``).
+
+        Callers:
+            - ``routes/alpha_paint.py:serve_mask_preview``
+        """
+        return self.thumb_dir / f"{self.hash_for(image_rel_path)}_mask.avif"
 
     def exists(self, image_rel_path: str) -> bool:
         """检查缩略图是否已缓存. 

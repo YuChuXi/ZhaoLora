@@ -21,8 +21,8 @@ from urllib.parse import urlparse
 import httpx
 
 from services.core.http import http_session
-from services.core.storage import JsonFile
 from services.dataset.workdir import IMAGE_EXTS
+from services.online_sources.meta import OnlineMetaStore
 from services.online_sources.framework.utils import (
     _GENDER_TAGS,
     save_png_bytes,
@@ -455,9 +455,7 @@ class SourceClient(ABC):
             - ``services/online_sources/framework/gallerydl.py:GalleryDLSource.download``
             - ``services/online_sources/framework/gallerydl.py:GalleryDLSource.fetch_meta``
         """
-        meta_dir = out_dir / self.meta_subdir
-        meta_file = JsonFile(meta_dir / f"{pid}.json", backup=False)
-        meta_file.write_text(post.model_dump_json(exclude={"key"}, indent=2) + "\n")
+        OnlineMetaStore(out_dir, self.meta_subdir).write(pid, post)
 
     async def _save_png(self, data: bytes, dest: Path) -> tuple[int, int]:
         """将下载字节转为 PNG 写入磁盘并返回实际像素尺寸.

@@ -20,7 +20,6 @@ from jinja2.meta import find_undeclared_variables
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from services.core.natural import natural_key
-from services.state.mask import has_mask
 from services.models import (
     LoraMode,
     MaskStats,
@@ -29,7 +28,6 @@ from services.models import (
     WorkDirInfo,
 )
 from services.core.storage import NON_BROWSABLE_DIRS, VIDEO_DIRNAME
-from services.dataset.captions import load_captions
 from services.dataset.runtime import Dataset
 from services.dataset.workdir import WorkDir, count_images
 from services.tagging.clean import tag_key
@@ -264,7 +262,7 @@ def subdir_mask_stats(dataset: Dataset, work: WorkDir) -> MaskStats:
         - ``services/ready.py:_build_plan``
     """
     images = work.images()
-    captions = load_captions(work.dataset.storage.captions_file(work.path)) if images else {}
+    captions = work.dataset.captions.load(work) if images else {}
     complete = 0
     none = 0
     text_count = 0
@@ -274,7 +272,7 @@ def subdir_mask_stats(dataset: Dataset, work: WorkDir) -> MaskStats:
             text_count += 1
         if captions.get(img.abs.name):
             caption_count += 1
-        if has_mask(dataset.mask_dir, img.rel):
+        if dataset.masks.has(img.rel):
             complete += 1
         else:
             none += 1
@@ -478,7 +476,7 @@ def _build_plan(ctx: "_ExportContext") -> list[_DirPlan]:
         plan.append(_DirPlan(
             stats=stats,
             image_dir=str(work.path.resolve()),
-            mask_dir=str((ctx.dataset.mask_dir / work.name).resolve())
+            mask_dir=str(ctx.dataset.masks.work_dir(work).resolve())
             if stats.mask_status == "完整" else None,
             image_count=len(work.image_files()),
             resolutions=resolutions,

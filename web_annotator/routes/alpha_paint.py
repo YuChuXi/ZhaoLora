@@ -14,9 +14,6 @@ from PIL import Image
 from routes.deps import DatasetDep, resolve_path
 from services.core.atomic import atomic_write_bytes
 from services.dataset.listing import canvas_size
-from services.dataset.runtime import Dataset
-from services.state.mask import load_mask, mask_out_path, save_mask
-from services.state.mask_templates import load_templates, save_templates
 from services.models import (
     PaintSaveResponse,
     TemplateItem,
@@ -81,11 +78,10 @@ def get_existing_mask(ds: DatasetDep, path: str = Query(...)) -> Response:
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx`` (经 ``_fetchBlob('/paint/mask', ...)``)
     """
-    mask_dir = ds.mask_dir
     src = resolve_path(ds, path)
     if not src.is_file():
         raise HTTPException(404, "Image not found")
-    mask_path = mask_out_path(mask_dir, path)
+    mask_path = ds.masks.path(path)
     if not mask_path.is_file():
         raise HTTPException(404, "No mask saved")
     im = Image.open(mask_path)
@@ -155,20 +151,19 @@ def serve_mask_preview(ds: DatasetDep, path: str = Query(...)) -> Response:
     Callers:
         - ``frontend/src/pages/tag-check/TagCheckPage.tsx``
     """
-    mask_dir = ds.mask_dir
     src = resolve_path(ds, path)
     if not src.is_file():
         raise HTTPException(404, f"Image not found: {path}")
     with Image.open(src) as im:
         size = im.size
-    alpha = load_mask(mask_dir, path, size)
+    alpha = ds.masks.load(path, size)
     if alpha is None:
         return serve_original_image(ds, path=path)
     base = ds.thumbnailer.get_path(path)
     if not base.is_file():
         base = src
-    cache_path = ds.thumbnailer.thumb_dir / f"{ds.thumbnailer.hash_for(path)}_mask.avif"
-    mask_file = mask_out_path(mask_dir, path)
+    cache_path = ds.thumbnailer.mask_preview_path(path)
+    mask_file = ds.masks.path(path)
     base_mtime = base.stat().st_mtime
     mask_mtime = mask_file.stat().st_mtime
     if cache_path.is_file() and cache_path.stat().st_mtime >= max(base_mtime, mask_mtime):
@@ -200,7 +195,6 @@ async def upload_mask(request: Request, ds: DatasetDep, path: str = Query(...)) 
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx``
     """
-    mask_dir = ds.mask_dir
     src = resolve_path(ds, path)
     if not src.is_file():
         raise HTTPException(404, f"Image not found: {path}")
@@ -210,11 +204,11 @@ async def upload_mask(request: Request, ds: DatasetDep, path: str = Query(...)) 
     with Image.open(src) as im:
         size = im.size
     # 前端画布运行在钳制分辨率(工作视图), 但磁盘存储契约必须为原图尺寸:
-    # serve_mask_preview / SAM3 均按原图尺寸 load_mask 校验, 尺寸不符会返回空或退化为全 255.
+    # serve_mask_preview / SAM3 均按原图尺寸 MaskStore.load 校验, 尺寸不符会返回空或退化为全 255.
     # 故上传时升采样回原尺寸存储, 读取时再降采样到钳制分辨率供画布, 双向显式转换.
     if a.size != size:
         a = a.resize(size, Image.Resampling.LANCZOS)
-    save_mask(mask_dir, path, np.array(a, dtype=np.uint8))
+    ds.masks.save(path, np.array(a, dtype=np.uint8))
     logger.info("数据集 %s 保存蒙版: 图片 %s, 尺寸 %sx%s", ds.name, path, size[0], size[1])
     return PaintSaveResponse(saved=str(Path(path).with_suffix(".png")), size=list(size))
 
@@ -236,7 +230,7 @@ def get_templates(ds: DatasetDep) -> TemplatesPayload:
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx``
     """
-    return TemplatesPayload(templates=[TemplateItem(**t) for t in load_templates(ds.storage)])
+    return TemplatesPayload(templates=[TemplateItem(**t) for t in ds.mask_templates.load()])
 
 
 @router.put("/templates", response_model=TemplatesPayload)
@@ -256,6 +250,6 @@ def set_templates(ds: DatasetDep, body: TemplatesPayload) -> TemplatesPayload:
     Callers:
         - ``frontend/src/pages/paint/PaintPage.tsx``
     """
-    save_templates(ds.storage, [t.model_dump() for t in body.templates])
+    ds.mask_templates.save([t.model_dump() for t in body.templates])
     logger.info("数据集 %s 全量覆盖 %d 个蒙版模板", ds.name, len(body.templates))
     return body

@@ -1,5 +1,9 @@
 """数据集对象与按名注册表.
 
+``Dataset`` 是数据集的统一对象: 工作目录枚举、目录约定、元数据存储对象与
+运行时服务全部由本对象提供; 路由与服务只持有本对象, 不再访问存储布局或
+自行拼接路径.
+
 Callers:
     - ``server.py:`` 按需构建
     - ``routes/deps.py:`` 按请求路径解析
@@ -8,42 +12,48 @@ Callers:
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
+from services.analysis.sort_cache import SemanticSortCache
 from services.core.natural import natural_key
 from services.core.storage import (
+    DatasetLayout,
+    DatasetSettings,
     NON_BROWSABLE_DIRS,
     RESERVED_DIR_NAMES,
+    TaskRoot,
     VIDEO_DIRNAME,
-    DatasetStorage,
-    TaskStorage,
 )
-from services.dataset.workdir import WorkDir, count_images
-from services.state.annotator import StateManager
 from services.core.thumbnailer import Thumbnailer
-from services.analysis.sort_cache import SemanticSortCache
-
-if TYPE_CHECKING:
-    from services.core.jobs import JobManager
+from services.core.video_frame import VideoFrameStore
+from services.dataset.crop import CropStore
+from services.dataset.workdir import WorkDir, count_images, resolve_under
+from services.state.annotator import StateManager
+from services.state.mask import MaskStore
 
 if TYPE_CHECKING:
     from services.analysis.similarity import ColorIndex
+    from services.core.jobs import JobManager
 
 
-@dataclass
 class Dataset:
     """一个已登记任务的数据集对象.
 
-    数据集根下的目录约定与工作目录枚举全部由本对象承担; 路由与服务只持有
-    本对象, 不再各自拼路径或传递目录名.
+    数据集根下的目录约定、工作目录枚举、元数据存储对象与运行时服务全部由
+    本对象承担; 路由与服务只持有本对象.
 
     Attributes:
-        storage (DatasetStorage): 数据集存储视图(根目录、保留目录与元数据文件).
         thumbnailer (Thumbnailer): 缩略图管理器.
-        state_manager (StateManager): 标注选中与回收站状态.
+        state (StateManager): 标注选中与回收站状态.
         sort_cache (SemanticSortCache): 语义排序缓存.
+        settings (DatasetSettings): 数据集设置(全局 + 覆盖层的合并视图).
+        captions (CaptionStore): 各工作目录的描述映射存储.
+        mask_templates (MaskTemplateStore): 蒙板模板存储.
+        scoring (ScoreStore): 评分项定义与评分结果存储.
+        crops (CropStore): 裁剪输出目录与每图裁剪记录.
+        masks (MaskStore): 蒙板文件存储.
+        state_store (AnnotatorStateStore): 标注状态文件存储.
         color_index (ColorIndex | None): 色调索引, 首次相似图查询时构建.
         settings_lock (asyncio.Lock): 数据集设置合并写入锁.
 
@@ -52,37 +62,40 @@ class Dataset:
         - ``routes/deps.py:DatasetDep``
     """
 
-    storage: DatasetStorage
-    thumbnailer: Thumbnailer
-    state_manager: StateManager
-    sort_cache: SemanticSortCache
-    color_index: ColorIndex | None = None
-    settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    def __init__(self, layout: DatasetLayout, thumbnail_size: int) -> None:
+        """打开数据集并装配元数据存储与运行时服务.
 
-    @property
-    def name(self) -> str:
-        """任务名(即数据集根目录名).
+        Args:
+            layout (DatasetLayout): 数据集存储布局.
+            thumbnail_size (int): 缩略图长边尺寸.
 
         Returns:
-            str: 数据集名.
-        """
-        return self.storage.name
+            None
 
-    @property
-    def root(self) -> Path:
-        """数据集根目录.
-
-        Returns:
-            Path: 数据集根的绝对路径.
+        Callers:
+            - ``services/dataset/runtime.py:Dataset.open``
         """
-        return self.storage.root
+        layout.ensure_dirs()
+        self._layout = layout
+        self.state_store = layout.state
+        self.settings = DatasetSettings(layout.task.settings, layout.settings)
+        self.captions = layout.captions
+        self.mask_templates = layout.mask_templates
+        self.scoring = layout.scoring
+        self.crops = CropStore(layout)
+        self.masks = MaskStore(layout.mask_dir)
+        self.thumbnailer = Thumbnailer(layout, size=thumbnail_size)
+        self.state = StateManager(self)
+        self.sort_cache = SemanticSortCache(layout.sort_cache_file)
+        self.color_index: ColorIndex | None = None
+        self.settings_lock = asyncio.Lock()
 
     @classmethod
-    def open(cls, storage: DatasetStorage, thumbnail_size: int) -> "Dataset":
+    def open(cls, layout: DatasetLayout, thumbnail_size: int) -> "Dataset":
         """打开数据集, 确保 ``main/`` 与 ``mask/`` 存在.
 
         Args:
-            storage (DatasetStorage): 数据集存储视图.
+            layout (DatasetLayout): 数据集存储布局.
             thumbnail_size (int): 缩略图长边尺寸.
 
         Returns:
@@ -94,17 +107,36 @@ class Dataset:
         Callers:
             - ``services/dataset/runtime.py:DatasetRegistry.ensure``
         """
-        root = storage.root
-        if not root.is_dir():
-            raise FileNotFoundError(f"目录不存在: {root}")
-        storage.main_dir.mkdir(parents=True, exist_ok=True)
-        storage.mask_dir.mkdir(parents=True, exist_ok=True)
-        return cls(
-            storage=storage,
-            thumbnailer=Thumbnailer(storage, size=thumbnail_size),
-            state_manager=StateManager(storage),
-            sort_cache=SemanticSortCache(storage.sort_cache_file),
-        )
+        if not layout.root.is_dir():
+            raise FileNotFoundError(f"目录不存在: {layout.root}")
+        return cls(layout, thumbnail_size)
+
+    @property
+    def name(self) -> str:
+        """任务名(即数据集根目录名).
+
+        Returns:
+            str: 数据集名.
+        """
+        return self._layout.name
+
+    @property
+    def root(self) -> Path:
+        """数据集根目录.
+
+        Returns:
+            Path: 数据集根的绝对路径.
+        """
+        return self._layout.root
+
+    @property
+    def task_root(self) -> TaskRoot:
+        """所属任务根对象.
+
+        Returns:
+            TaskRoot: 任务根对象, 持有全局设置与任务级元数据存储.
+        """
+        return self._layout.task
 
     @property
     def main_dir(self) -> Path:
@@ -113,16 +145,7 @@ class Dataset:
         Returns:
             Path: ``root/main``.
         """
-        return self.storage.main_dir
-
-    @property
-    def mask_dir(self) -> Path:
-        """蒙版目录.
-
-        Returns:
-            Path: ``root/mask``.
-        """
-        return self.storage.mask_dir
+        return self._layout.main_dir
 
     @property
     def video_dir(self) -> Path:
@@ -131,25 +154,16 @@ class Dataset:
         Returns:
             Path: ``root/video``; 可为指向外部存储的符号链接.
         """
-        return self.storage.video_dir
+        return self._layout.video_dir
 
     @property
-    def crops_dir(self) -> Path:
-        """未命名选区的裁剪输出目录.
+    def video_cover_dir(self) -> Path:
+        """视频封面缓存目录.
 
         Returns:
-            Path: ``root/crops``.
+            Path: ``root/.video_covers``.
         """
-        return self.storage.crops_dir
-
-    @property
-    def crop_meta_dir(self) -> Path:
-        """每图裁剪输出记录目录.
-
-        Returns:
-            Path: ``root/.crops``.
-        """
-        return self.storage.crop_meta_dir
+        return self._layout.video_cover_dir
 
     @property
     def trash_dir(self) -> Path:
@@ -158,7 +172,71 @@ class Dataset:
         Returns:
             Path: ``root/.trash``.
         """
-        return self.storage.trash_dir
+        return self._layout.trash_dir
+
+    @property
+    def aesthetic_report_file(self) -> Path:
+        """美学报告 HTML 文件.
+
+        Returns:
+            Path: ``root/aesthetic_report.html``.
+        """
+        return self._layout.aesthetic_report_file
+
+    def has_aesthetic_report(self) -> bool:
+        """判断美学报告文件是否存在.
+
+        Returns:
+            bool: 报告文件存在时为 True.
+
+        Callers:
+            - ``routes/tasks.py:list_tasks``
+        """
+        return self.aesthetic_report_file.is_file()
+
+    def video_frames(self) -> VideoFrameStore:
+        """构造绑定本数据集的视频帧服务.
+
+        Returns:
+            VideoFrameStore: 视频帧读取/保存与位流缓存服务.
+
+        Callers:
+            - ``routes/video.py:_stores``
+        """
+        return VideoFrameStore(self._layout)
+
+    def trash_path(self, rel: str) -> Path:
+        """把数据集根相对路径解析为回收站内同结构的绝对路径.
+
+        Args:
+            rel (str): 相对数据集根的路径.
+
+        Returns:
+            Path: 回收站内绝对路径.
+
+        Raises:
+            ValueError: 路径为空、绝对路径或越出回收站.
+
+        Callers:
+            - ``routes/images.py:_resolve_image``
+            - ``services/dataset/listing.py:build_items``
+        """
+        return resolve_under(self.trash_dir, rel)
+
+    def is_reserved_dir(self, name: str) -> bool:
+        """判断目录名是否为数据集保留名或视频目录.
+
+        Args:
+            name (str): 目录名.
+
+        Returns:
+            bool: 保留名或视频目录时为 True.
+
+        Callers:
+            - ``routes/crop.py:_out_dir_for``
+        """
+        lowered = name.lower()
+        return lowered in RESERVED_DIR_NAMES or lowered == VIDEO_DIRNAME
 
     def work_dirs(self) -> list[WorkDir]:
         """列出含图片的一级工作子目录, ``main`` 置顶.
@@ -204,7 +282,6 @@ class Dataset:
             - ``routes/online_sources.py:search`` / `download` / `undownload` /
               `batch_start` / `regenerate_captions` / `refresh_metadata`
             - ``routes/images.py:similar_images``
-            - ``routes/video.py:_services``
         """
         raw = (name or "main").strip().replace("\\", "/").strip("/")
         if not raw or raw == ".":
@@ -230,9 +307,8 @@ class Dataset:
 
         Callers:
             - ``routes/deps.py:resolve_path``
+            - ``routes/images.py:`` / ``routes/scoring.py:``
         """
-        from services.dataset.workdir import resolve_under
-
         return resolve_under(self.root, rel)
 
     def work_of(self, rel: str) -> WorkDir:
@@ -244,6 +320,10 @@ class Dataset:
         Returns:
             WorkDir: 路径首段对应的工作目录; 路径不含子目录时为数据集根
                 ``WorkDir(self, ".")``.
+
+        Callers:
+            - ``routes/crop.py:get_crop_state``
+            - ``routes/caption.py:delete_many``
         """
         parts = Path(rel.replace("\\", "/")).parts
         return WorkDir(self, parts[0] if len(parts) > 1 else ".")
@@ -300,65 +380,50 @@ class Dataset:
         """
         return sum(count_images(w.path) for w in self.work_dirs())
 
-    def part_dir(self, name: str) -> Path:
-        """部位输出目录: root/{name}/.
-
-        Args:
-            name (str): 部位目录名.
-
-        Returns:
-            Path: 部位目录绝对路径.
-
-        Callers:
-            - ``routes/crop.py:_resolve_out_path``
-            - ``routes/crop.py:save_crops``
-        """
-        return self.root / name
-
-    def list_part_dirs(self) -> list[Path]:
-        """列出部位输出目录.
-
-        video 目录是切帧来源的工作目录而非部位输出目录, 不在列.
-
-        Returns:
-            list[Path]: 部位目录绝对路径列表(按名称排序).
-
-        Callers:
-            - ``routes/crop.py:get_config``
-            - ``routes/crop.py:get_crop_state``
-        """
-        out = []
-        for p in sorted(self.root.iterdir(), key=lambda p: natural_key(p.name)):
-            if (
-                p.is_dir()
-                and p.name not in RESERVED_DIR_NAMES
-                and p.name != VIDEO_DIRNAME
-                and not p.name.startswith(".")
-            ):
-                out.append(p)
-        return out
-
-
-@dataclass
 class DatasetRegistry:
     """按需缓存数据集对象.
 
     ``ensure`` 为协程且内部跨 ``await``, 用实例 ``asyncio.Lock`` 串行化,
     并发请求同一数据集时不会重复创建数据集对象与重复提交缩略图任务.
 
+    Attributes:
+        task_root (TaskRoot): 任务根对象.
+        thumbnail_size (int): 缩略图长边尺寸.
+        job_manager (JobManager | None): 全局任务管理器.
+        by_name (dict[str, Dataset]): 已加载数据集对象.
+        settings_lock (asyncio.Lock): 全局缺省层设置合并写入锁.
+
     Callers:
-        - ``server.py:main`` (初始化挂载到 ``app.state.datasets``)
+        - ``server.py:lifespan`` (初始化挂载到 ``app.state.datasets``)
         - ``server.py:dataset_thumb`` 等路由经 ``ensure`` 按需加载
         - ``routes/tasks.py:`` 预览等经 ``ensure`` 访问
     """
 
-    storage: TaskStorage
-    thumbnail_size: int = 1280
-    job_manager: JobManager | None = None
-    by_name: dict[str, Dataset] = field(default_factory=dict)
-    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    # 全局缺省层设置(.annotator_settings.json)合并写入锁
-    settings_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    def __init__(
+        self,
+        task_root: TaskRoot,
+        thumbnail_size: int = 1280,
+        job_manager: "JobManager | None" = None,
+    ) -> None:
+        """绑定任务根对象与运行时参数.
+
+        Args:
+            task_root (TaskRoot): 任务根对象.
+            thumbnail_size (int): 缩略图长边像素数.
+            job_manager (JobManager | None): 全局任务管理器.
+
+        Returns:
+            None
+
+        Callers:
+            - ``server.py:lifespan``
+        """
+        self.task_root = task_root
+        self.thumbnail_size = thumbnail_size
+        self.job_manager = job_manager
+        self.by_name: dict[str, Dataset] = {}
+        self._lock = asyncio.Lock()
+        self.settings_lock = asyncio.Lock()
 
     def get(self, name: str) -> Dataset | None:
         """按名取已加载数据集.
@@ -404,7 +469,7 @@ class DatasetRegistry:
             existing = self.by_name.get(name)
             if existing is not None:
                 return existing
-            dataset = Dataset.open(self.storage.dataset(name), self.thumbnail_size)
+            dataset = Dataset.open(self.task_root.dataset(name), self.thumbnail_size)
             self.by_name[name] = dataset
             if self.job_manager is not None:
                 await _submit_thumb_fill(self.job_manager, name, dataset.thumbnailer)

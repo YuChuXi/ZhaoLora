@@ -37,9 +37,14 @@ datasets/                         # 任务根（--data-dir）
 
 ## 元数据自动备份
 
-目录与元数据文件名统一由 `services/core/storage.py` 声明，`TaskStorage` /
-`DatasetStorage` 提供按布局派生的路径与 `JsonFile` 对象，业务模块不自行拼接存储常量。
-`JsonFile` 在覆盖已有元数据文件前，把旧版本复制到任务根 `__backup__/` 下：
+目录与元数据文件名统一由 `services/core/storage/paths.py` 声明，业务模块通过对象访问：
+`TaskRoot` 是任务根对象，`Dataset` 是数据集对象，元数据分别由 `SettingsStore`、
+`CaptionStore`、`ScoreStore`、`CropRecordStore`、`MaskTemplateStore`、
+`AnnotatorStateStore`、`TaskListStore`、`TranslationStore`、`ModelFingerprintStore`
+等存储对象封装，业务代码不接触路径常量与 JSON 文件原语。
+
+各元数据对象在覆盖已有元数据文件前，经 `JsonFile` 与 `BackupArchive` 把旧版本复制到
+任务根 `__backup__/` 下：
 
 ```
 __backup__/<相对任务根的元数据文件路径>/<YYYYMMDD_HHMMSS_ffffff>.json

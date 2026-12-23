@@ -15,9 +15,6 @@ from services.analysis.scoring import (
     create_score_item,
     delete_score_item,
     image_inventory,
-    load_item_scores,
-    load_score_items,
-    load_score_json,
     run_scoring,
     score_tag_query,
 )
@@ -92,16 +89,16 @@ def dirs(ds: DatasetDep) -> ScoringDirsResponse:
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx`` : 页面初始化时加载.
     """
-    aesthetic = load_score_json(ds.storage.aesthetic_scores_file)
-    items = load_score_items(ds.storage)
-    cached = load_item_scores(ds.storage)
+    aesthetic = ds.scoring.aesthetic_scores()
+    items = ds.scoring.score_items()
+    cached = ds.scoring.item_scores()
     ok, message = model_ready()
     works = ds.work_dirs()
     inventory = image_inventory(ds)
-    images = [ds.root / rel for rel in inventory]
+    images = [ds.resolve(rel) for rel in inventory]
     cached_count = 0
     if ok:
-        pending = Wd14Cache(ds.root, Wd14Labels.load()).missing(images)
+        pending = Wd14Cache(ds, Wd14Labels.load()).missing(images)
         cached_count = len(images) - len(pending)
     aesthetic_hit = aesthetic.keys() & inventory
     return ScoringDirsResponse(
@@ -133,7 +130,7 @@ def items(ds: DatasetDep) -> ScoreItemsResponse:
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx``
     """
-    return ScoreItemsResponse(items=load_score_items(ds.storage))
+    return ScoreItemsResponse(items=ds.scoring.score_items())
 
 
 @router.post("/items")
@@ -161,7 +158,7 @@ def create_item(ds: DatasetDep, body: ScoreItemBody) -> ScoreItemsResponse:
     label_index = Wd14Labels.load().index()
     try:
         result = create_score_item(
-            ds.storage, label=body.label, expr=body.expr, label_index=label_index,
+            ds.scoring, label=body.label, expr=body.expr, label_index=label_index,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -186,7 +183,7 @@ def delete_item(ds: DatasetDep, key: str) -> ScoreItemsResponse:
         - ``frontend/src/pages/scoring/ScoringPage.tsx``
     """
     try:
-        result = delete_score_item(ds.storage, key)
+        result = delete_score_item(ds.scoring, key)
     except KeyError as e:
         raise HTTPException(404, "评分项不存在") from e
     except ValueError as e:
@@ -302,7 +299,7 @@ async def results(
     Callers:
         - ``frontend/src/pages/scoring/ScoringPage.tsx`` : 获取评分数据渲染画廊.
     """
-    if kind != "aesthetic" and kind not in {item.key for item in load_score_items(ds.storage)}:
+    if kind != "aesthetic" and kind not in {item.key for item in ds.scoring.score_items()}:
         raise HTTPException(400, f"未知评分项: {kind}")
 
     results = build_score_results(ds, kind)

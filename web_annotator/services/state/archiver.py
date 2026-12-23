@@ -18,7 +18,7 @@ from py7zr.callbacks import ExtractCallback
 
 from services.core.atomic import atomic_write_bytes
 from services.core.natural import natural_key
-from services.core.storage import THUMBS_DIRNAME, TaskStorage
+from services.core.storage import THUMBS_DIRNAME, TaskRoot
 from services.models import JobSnapshot
 from services.models.archive import ArchivedTask
 
@@ -129,20 +129,20 @@ def archive_task(
     name = dataset.name
     task_dir = dataset.root
     thumbnailer = dataset.thumbnailer
-    packed_dir = dataset.storage.task.packed_dir
-    packed_dir.mkdir(parents=True, exist_ok=True)
+    task_root = dataset.task_root
     base = _archive_base(name)
-    archive_path = packed_dir / f"{base}.7z"
+    archive_path = task_root.archive_path(base)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
 
     # 1. 选取预览缩略图(清理前, 确保文件存在)
     images = dataset.work_dir("main").images()
     picks = images if len(images) <= 4 else random.sample(images, 4)
     preview_hashes: list[str] = []
-    preview_dir = packed_dir / f"{base}.previews"
+    preview_dir = task_root.archive_preview_dir(base)
     preview_dir.mkdir(parents=True, exist_ok=True)
     for img in picks:
         h = thumbnailer.hash_for(img.rel)
-        thumb_path = thumbnailer.thumb_dir / f"{h}.avif"
+        thumb_path = thumbnailer.get_path(img.rel)
         if thumb_path.is_file():
             atomic_write_bytes(preview_dir / f"{h}.avif", thumb_path.read_bytes())
             preview_hashes.append(h)
@@ -208,14 +208,14 @@ def archive_task(
 
 def restore_task(
     archive_path: Path,
-    storage: TaskStorage,
+    task_root: TaskRoot,
     emit: Callable[[JobSnapshot], None],
 ) -> None:
     """解压归档到任务根目录.
 
     Args:
         archive_path: 归档文件绝对路径.
-        storage: 任务根存储视图(解压目标为其根目录).
+        task_root: 任务根对象(解压目标为其根目录).
         emit: JobManager 进度回调.
 
     Callers:
@@ -228,7 +228,7 @@ def restore_task(
     with py7zr.SevenZipFile(archive_path, "r") as archive:
         names = archive.namelist()
         total = len(names)
-        archive.extractall(path=storage.root, callback=_ExtractReporter(total, "", emit))
+        archive.extractall(path=task_root.root, callback=_ExtractReporter(total, "", emit))
 
     emit(JobSnapshot(
         status="done", kind="archive", dataset="",
