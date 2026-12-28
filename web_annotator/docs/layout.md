@@ -2,12 +2,12 @@
 
 ## 任务根与任务清单
 
-启动参数 `--data-dir` 指向任务根，例如 `datasets/`。
+环境变量 `ANNOTATOR_DATA_DIR` 指向任务根，例如 `datasets/`。
 
 任务列表**只**来自任务根下的 `.annotator_tasks.json`，不会扫描子目录自动登记。
 
 ```
-datasets/                         # 任务根（--data-dir）
+datasets/                         # 任务根（ANNOTATOR_DATA_DIR）
   .annotator_tasks.json           # 任务清单
   .annotator_settings.json        # 全局缺省层前端设置
   .translation_cache.json         # 共享标签翻译缓存
@@ -21,9 +21,9 @@ datasets/                         # 任务根（--data-dir）
     mask/                         # Alpha 蒙版（与 main 同 stem）
     head/ foot/ …                 # 部位裁剪输出
     crops/                        # 未命名选区的存放目录
+    video/                        # 视频（可为指向外部存储的符号链接）
     .crops/                       # 每图裁剪输出记录
     .thumbnails/                  # 缩略图与色调指纹缓存
-    .wd14_meta/                   # WD14 推理缓存（{模型指纹}/{子目录}/{stem}.npy）
     .annotator_settings.json      # 数据集级前端设置（各页输入参数）
     .trash/                       # 回收站
     .annotator_state.json         # 选中态与回收站索引
@@ -34,6 +34,8 @@ datasets/                         # 任务根（--data-dir）
     .aesthetic_scores.json        # 美学分
     aesthetic_report.html         # 美学报告
 ```
+
+每个工作目录（`main`、裁剪输出目录等）内均可有 `captions.json` 与 `.wd14_meta/<模型指纹>/<stem>.npy`。
 
 ## 元数据自动备份
 
@@ -75,8 +77,8 @@ WD14 模型指纹；评分结果、排序缓存、描述文件、逐图裁剪记
 旁路标注为与图像同 stem 的 `.txt`。删除进回收站时，同 stem 的旁路文件一并移动。
 
 自然语言描述写入图片所在目录的 `captions.json`，键为图片文件名（不含目录）、值为
-描述列表。WD14 打标缓存整条输出概率向量到任务目录根下的 `.wd14_meta/`，按图片相对
-路径镜像（`main/foo.png` → `.wd14_meta/<模型指纹>/main/foo.npy`）；模型指纹由权重与
+描述列表。WD14 打标缓存整条输出概率向量到图片所在工作目录的 `.wd14_meta/`
+（`main/foo.png` → `main/.wd14_meta/<模型指纹>/foo.npy`）；模型指纹由权重与
 标签表的内容哈希共同决定，指纹本身缓存在任务根 `.wd14_model.json` 以免每次启动重读
 权重。各页输入参数按页面/组件名持久化为 `.annotator_settings.json`，分两层：全局缺省层在任务根
 `datasets/` 下（跨任务通用的参数习惯），数据集层在 `datasets/xxx/` 下（任务特有参数）；读取时按键
@@ -96,12 +98,6 @@ WD14 模型指纹；评分结果、排序缓存、描述文件、逐图裁剪记
 
 裁剪、蒙版、就绪页不使用目录多选（固定处理约定目录）。
 
-## 启动参数（常用）
+## 配置
 
-| 参数 | 说明 |
-|------|------|
-| `--data-dir` | 任务根（必填） |
-| `--host` / `--port` | 监听地址与端口 |
-| `--thumbnail-size` | 缩略图长边像素 |
-
-图站代理与认证（`HTTP_PROXY` / `HTTPS_PROXY`、`X_COOKIES`、`PIXIV_REFRESH_TOKEN`、`DANBOORU_LOGIN`、`DANBOORU_API_KEY`）通过 `web_annotator/.env` 配置，启动时统一加载。`X_COOKIES` 为 Netscape 格式 cookies.txt 路径；`PIXIV_REFRESH_TOKEN` 为 pixiv OAuth refresh token（`gallery-dl oauth:pixiv` 获取）。
+配置通过 `web_annotator/.env` 提供（无 CLI 参数），完整键见 `web_annotator/.env.example`。图站代理与认证（`HTTP_PROXY` / `HTTPS_PROXY`、`X_COOKIES`、`PIXIV_COOKIES`、`DANBOORU_LOGIN` / `DANBOORU_API_KEY`、`GELBOORU_USER_ID` / `GELBOORU_API_KEY`）在 `.env` 中配置，启动时统一加载；`X_COOKIES` 与 `PIXIV_COOKIES` 为 Netscape 格式 cookies 文件路径。
