@@ -45,7 +45,7 @@ class CaptionRuleGroup(BaseModel):
 
     ``exclusive`` 为 True 时组内候选互斥: 各组内权重先做 softmax 归一化, 再随机
     抽取一条注入. 为 False 时每条候选独立判定: 权重钳制到 [0, 1] 作为该条命中的
-    概率, 命中的候选全部注入.
+    概率, 命中的候选全部注入. 抽取在每张图片的每种描述模式发起请求前独立进行.
     """
 
     pattern: str = Field("", description="逗号分隔的标签匹配模式, 支持 * 通配; 空串=全部图片生效")

@@ -201,16 +201,20 @@ export function CaptionPage() {
     [app, reload],
   );
 
-  const saveSettings = useCallback(
-    (next: CaptionSettings) => {
-      setSettings(next);
-      app.saveSettings({ caption: next }, true);
-    },
-    [app],
-  );
-
-  const startJob = useCallback(async () => {
-    if (!settings.modes.length) {
+  /**
+   * 组装描述参数并提交描述标注任务; 提交成功后保存设置并关闭设置对话框.
+   *
+   * Args:
+   *   config (CaptionSettings): 发起任务使用的描述设置.
+   *
+   * Returns:
+   *   Promise<void>: 提交完成或错误已通知; 失败时对话框保持打开.
+   *
+   * Callers:
+   *   - `frontend/src/pages/caption/CaptionPage.tsx:CaptionSettingsDialog` 的开始回调.
+   */
+  const startJob = useCallback(async (config: CaptionSettings) => {
+    if (!config.modes.length) {
       app.notify('请至少选择一种描述模式');
       return;
     }
@@ -229,13 +233,13 @@ export function CaptionPage() {
       return parsed;
     };
     try {
-      const general = threshold(settings.inject.general, settings.inject.general_threshold, '通用标签');
-      const character = threshold(settings.inject.character, settings.inject.character_threshold, '角色标签');
-      const nsfw = threshold(settings.inject.nsfw, settings.inject.nsfw_threshold, 'NSFW');
-      const rules = settings.rules
+      const general = threshold(config.inject.general, config.inject.general_threshold, '通用标签');
+      const character = threshold(config.inject.character, config.inject.character_threshold, '角色标签');
+      const nsfw = threshold(config.inject.nsfw, config.inject.nsfw_threshold, 'NSFW');
+      const rules = config.rules
         .filter((rule) => rule.text.trim())
         .map((rule) => ({ text: rule.text.trim(), pattern: rule.pattern.trim() }));
-      const groups = settings.groups
+      const groups = config.groups
         .map((group) => ({
           ...group,
           pattern: group.pattern.trim(),
@@ -250,14 +254,15 @@ export function CaptionPage() {
       const result = await api.captionStart({
         dirs: app.dirs,
         paths,
-        modes: settings.modes,
+        modes: config.modes,
         general_threshold: general,
         character_threshold: character,
         nsfw_threshold: nsfw,
         rules,
         groups,
-        force: settings.force,
+        force: config.force,
       });
+      app.saveSettings({ caption: config }, true);
       setSettingsOpen(false);
       setSnapshot(null);
       setCancelling(false);
@@ -265,7 +270,7 @@ export function CaptionPage() {
     } catch (error) {
       app.notify(error instanceof Error ? error.message : String(error));
     }
-  }, [app, filtered, selected, settings]);
+  }, [app, filtered, selected]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -326,10 +331,9 @@ export function CaptionPage() {
         Ctrl+A 全选 · Ctrl+I 反选 · Delete 删除选中
       </PageHint>
       <Toolbar>
-        <Button variant="primary" onClick={() => void startJob()} disabled={!!jobId}>
+        <Button variant="primary" onClick={() => setSettingsOpen(true)} disabled={!!jobId}>
           生成描述
         </Button>
-        <Button onClick={() => setSettingsOpen(true)}>设置</Button>
         <ToolbarDivider />
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
           描述
@@ -430,8 +434,9 @@ export function CaptionPage() {
         open={settingsOpen}
         data={data}
         value={settings}
+        onChange={setSettings}
         onClose={() => setSettingsOpen(false)}
-        onSave={saveSettings}
+        onStart={startJob}
       />
 
       <Dialog

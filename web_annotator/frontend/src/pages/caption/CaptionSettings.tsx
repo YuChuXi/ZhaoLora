@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { CaptionDirsData, CaptionGroup, CaptionRule, CaptionSettings } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input, Select } from '@/components/ui/input';
@@ -15,26 +15,41 @@ function fillTemplate(source: string, values: Record<string, string>): string {
   return source.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name: string) => values[name] ?? '');
 }
 
+/**
+ * 描述设置对话框: 编辑描述模式、WD14 注入、预设提示词与随机抽取组, 确认后提交描述任务.
+ *
+ * Args:
+ *   open (boolean): 是否打开.
+ *   data (CaptionDirsData | null): 描述模式与提示词模板.
+ *   value (CaptionSettings): 当前描述设置.
+ *   onChange ((settings: CaptionSettings) => void): 设置变更回调, 同步页面当前设置.
+ *   onClose (() => void): 关闭回调.
+ *   onStart ((settings: CaptionSettings) => Promise<void>): 开始回调, 提交描述任务.
+ *
+ * Returns:
+ *   JSX.Element: 模态对话框.
+ *
+ * Callers:
+ *   - `frontend/src/pages/caption/CaptionPage.tsx:CaptionPage`
+ */
 export function CaptionSettingsDialog({
   open,
   data,
   value,
+  onChange,
   onClose,
-  onSave,
+  onStart,
 }: {
   open: boolean;
   data: CaptionDirsData | null;
   value: CaptionSettings;
+  onChange: (settings: CaptionSettings) => void;
   onClose: () => void;
-  onSave: (settings: CaptionSettings) => void;
+  onStart: (settings: CaptionSettings) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState<CaptionSettings>(value);
   const [template, setTemplate] = useState('');
   const [vars, setVars] = useState<Record<string, string>>({});
-
-  useEffect(() => {
-    if (open) setDraft(value);
-  }, [open, value]);
+  const [submitting, setSubmitting] = useState(false);
 
   const templateSource = useMemo(
     () => data?.rule_templates.find((item) => item.label === template)?.text ?? '',
@@ -42,40 +57,40 @@ export function CaptionSettingsDialog({
   );
   const varNames = useMemo(() => templateVars(templateSource), [templateSource]);
 
-  const patch = (next: Partial<CaptionSettings>) => setDraft({ ...draft, ...next });
+  const patch = (next: Partial<CaptionSettings>) => onChange({ ...value, ...next });
   const setInject = (next: Partial<CaptionSettings['inject']>) =>
-    setDraft({ ...draft, inject: { ...draft.inject, ...next } });
+    onChange({ ...value, inject: { ...value.inject, ...next } });
 
   const addRule = () => {
-    patch({ rules: [...draft.rules, { text: '', pattern: '' }] });
+    patch({ rules: [...value.rules, { text: '', pattern: '' }] });
   };
   const removeRule = (index: number) => {
-    patch({ rules: draft.rules.filter((_, i) => i !== index) });
+    patch({ rules: value.rules.filter((_, i) => i !== index) });
   };
   const updateRule = (index: number, next: Partial<CaptionRule>) => {
-    patch({ rules: draft.rules.map((rule, i) => (i === index ? { ...rule, ...next } : rule)) });
+    patch({ rules: value.rules.map((rule, i) => (i === index ? { ...rule, ...next } : rule)) });
   };
 
   const addGroup = () => {
-    patch({ groups: [...draft.groups, { pattern: '', exclusive: true, items: [{ text: '', weight: 1 }] }] });
+    patch({ groups: [...value.groups, { pattern: '', exclusive: true, items: [{ text: '', weight: 1 }] }] });
   };
   const removeGroup = (index: number) => {
-    patch({ groups: draft.groups.filter((_, i) => i !== index) });
+    patch({ groups: value.groups.filter((_, i) => i !== index) });
   };
   const updateGroup = (index: number, next: Partial<CaptionGroup>) => {
-    patch({ groups: draft.groups.map((group, i) => (i === index ? { ...group, ...next } : group)) });
+    patch({ groups: value.groups.map((group, i) => (i === index ? { ...group, ...next } : group)) });
   };
 
   const applyTemplate = () => {
     if (!templateSource) return;
-    patch({ rules: [...draft.rules, { pattern: '', text: fillTemplate(templateSource, vars) }] });
+    patch({ rules: [...value.rules, { pattern: '', text: fillTemplate(templateSource, vars) }] });
     setVars({});
   };
 
   const addLanguageSample = () => {
     patch({
       groups: [
-        ...draft.groups,
+        ...value.groups,
         {
           pattern: '',
           exclusive: true,
@@ -88,24 +103,43 @@ export function CaptionSettingsDialog({
     });
   };
 
-  const closeWithSave = () => {
-    onSave(draft);
-    onClose();
+  /**
+   * 提交描述任务; 提交期间禁用操作按钮, 结束后恢复.
+   *
+   * Args:
+   *   无.
+   *
+   * Returns:
+   *   Promise<void>: 提交完成.
+   *
+   * Callers:
+   *   - 对话框「开始」按钮.
+   */
+  const handleStart = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onStart(value);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next) closeWithSave();
+        if (!next && !submitting) onClose();
       }}
       title="描述设置"
       className="max-w-4xl"
       footer={
         <>
-          <Button onClick={closeWithSave}>关闭</Button>
-          <Button variant="primary" onClick={closeWithSave}>
-            保存
+          <Button variant="primary" disabled={submitting} onClick={() => void handleStart()}>
+            开始
+          </Button>
+          <Button disabled={submitting} onClick={onClose}>
+            关闭
           </Button>
         </>
       }
@@ -116,12 +150,12 @@ export function CaptionSettingsDialog({
           {(data?.modes ?? ['coarse', 'detailed']).map((mode) => (
             <label key={mode} className="flex items-center gap-1.5">
               <Checkbox
-                checked={draft.modes.includes(mode)}
+                checked={value.modes.includes(mode)}
                 onCheckedChange={(checked) =>
                   patch({
                     modes: checked
-                      ? [...draft.modes, mode]
-                      : draft.modes.filter((item) => item !== mode),
+                      ? [...value.modes, mode]
+                      : value.modes.filter((item) => item !== mode),
                   })
                 }
               />
@@ -135,7 +169,7 @@ export function CaptionSettingsDialog({
           <span className="shrink-0 text-foreground">WD14 注入</span>
           <label className="flex items-center gap-1.5">
             <Checkbox
-              checked={!!draft.inject.general}
+              checked={!!value.inject.general}
               onCheckedChange={(checked) => setInject({ general: checked })}
             />
             通用
@@ -146,13 +180,13 @@ export function CaptionSettingsDialog({
             max={1}
             step={0.05}
             className="w-16"
-            value={draft.inject.general_threshold ?? ''}
-            disabled={!draft.inject.general}
+            value={value.inject.general_threshold ?? ''}
+            disabled={!value.inject.general}
             onChange={(event) => setInject({ general_threshold: event.target.value })}
           />
           <label className="flex items-center gap-1.5">
             <Checkbox
-              checked={!!draft.inject.character}
+              checked={!!value.inject.character}
               onCheckedChange={(checked) => setInject({ character: checked })}
             />
             角色
@@ -163,13 +197,13 @@ export function CaptionSettingsDialog({
             max={1}
             step={0.05}
             className="w-16"
-            value={draft.inject.character_threshold ?? ''}
-            disabled={!draft.inject.character}
+            value={value.inject.character_threshold ?? ''}
+            disabled={!value.inject.character}
             onChange={(event) => setInject({ character_threshold: event.target.value })}
           />
           <label className="flex items-center gap-1.5">
             <Checkbox
-              checked={!!draft.inject.nsfw}
+              checked={!!value.inject.nsfw}
               onCheckedChange={(checked) => setInject({ nsfw: checked })}
             />
             NSFW 增强
@@ -180,8 +214,8 @@ export function CaptionSettingsDialog({
             max={1}
             step={0.05}
             className="w-16"
-            value={draft.inject.nsfw_threshold ?? ''}
-            disabled={!draft.inject.nsfw}
+            value={value.inject.nsfw_threshold ?? ''}
+            disabled={!value.inject.nsfw}
             onChange={(event) => setInject({ nsfw_threshold: event.target.value })}
           />
         </section>
@@ -190,7 +224,7 @@ export function CaptionSettingsDialog({
           <span className="shrink-0 text-foreground">已有描述</span>
           <label className="flex items-center gap-1.5">
             <Checkbox
-              checked={draft.force}
+              checked={value.force}
               onCheckedChange={(checked) => patch({ force: checked })}
             />
             清空已有描述后重新标注
@@ -234,7 +268,7 @@ export function CaptionSettingsDialog({
             </Button>
           </div>
           <div className="flex flex-col gap-1.5">
-            {draft.rules.map((rule, index) => (
+            {value.rules.map((rule, index) => (
               <div key={index} className="flex items-center gap-2">
                 <Input
                   className="w-48"
@@ -268,7 +302,7 @@ export function CaptionSettingsDialog({
               </Button>
             </div>
           </div>
-          {draft.groups.map((group, groupIndex) => (
+          {value.groups.map((group, groupIndex) => (
             <div key={groupIndex} className="flex flex-col gap-1.5 rounded border border-border p-2">
               <div className="flex items-center gap-2">
                 <Input

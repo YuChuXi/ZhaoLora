@@ -4,7 +4,7 @@
 
 ## 启动
 
-配置统一经 `web_annotator/.env` 与环境变量提供（无 CLI 参数），从仓库根目录启动：
+配置统一经 `web_annotator/.env` 提供，进程环境变量仅用于补充 `.env` 未定义的键；同名键以 `.env` 为准（无 CLI 参数），从仓库根目录启动：
 
 ```bash
 .venv/bin/uvicorn server:app --app-dir web_annotator --host 0.0.0.0 --port 8765

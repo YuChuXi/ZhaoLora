@@ -31,7 +31,8 @@ from starlette.types import Message
 
 # 启动前加载 web_annotator/.env (与当前工作目录无关), 供数据源凭据、模型路径与
 # 服务器配置读取; 须先于各业务模块导入执行, 使模块级配置常量能读到 .env 值.
-load_dotenv(Path(__file__).parent / ".env")
+# 同名键以 .env 为准, 避免外层环境变量掩盖 .env 中的代理配置.
+load_dotenv(Path(__file__).parent / ".env", override=True)
 
 from routes.alpha_paint import router as paint_router
 from routes.annotations import router as annotations_router

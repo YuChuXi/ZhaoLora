@@ -226,8 +226,10 @@ def _group_texts(
     ``make_tag_matcher``(``danbooru`` 通配, 作用于 ``tag_key`` 归一化标签);
     ``pattern`` 为空串时不做判定, 该组对全部图片生效. 权重为 0 的候选不参与抽取.
 
-    互斥组先对候选权重做 softmax 归一化, 再随机抽取一条注入; 非互斥组把每条权重
-    钳制到 [0, 1] 作为该条命中的概率, 独立判定并注入全部命中的候选.
+    每次调用独立抽取各组的随机事件: 同一图片的每种描述模式在发起请求前各调用一次,
+    故不同模式获得互不相同的抽取结果. 互斥组先对候选权重做 softmax 归一化, 再随机
+    抽取一条注入; 非互斥组把每条权重钳制到 [0, 1] 作为该条命中的概率, 独立判定并
+    注入全部命中的候选.
 
     Args:
         groups (list[CaptionRuleGroup]): 预设提示词组.
@@ -547,12 +549,13 @@ async def _stream_caption(
     return content
 
 
-def _log(progress: JobProgress, line: str) -> None:
-    """追加一条进度日志并输出到服务端日志.
+def _log(progress: JobProgress, line: str, exc: BaseException | None = None) -> None:
+    """追加一条进度日志并输出到服务端日志; 携带异常时记录完整回溯.
 
     Args:
         progress (JobProgress): 进度对象.
         line (str): 日志行文本.
+        exc (BaseException | None): 随日志记录的异常; 为 None 表示普通日志.
 
     Returns:
         None
@@ -561,7 +564,14 @@ def _log(progress: JobProgress, line: str) -> None:
         - ``services/analysis/caption.py:run_caption``
     """
     progress.logs.append(line)
-    logger.info("描述标注 %s", line)
+    if exc is None:
+        logger.info("描述标注 %s", line)
+        return
+    logger.warning(
+        "描述标注 %s",
+        line,
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
 
 
 async def run_caption(
@@ -580,11 +590,12 @@ async def run_caption(
 ) -> CaptionResult:
     """批量描述: ``CONCURRENCY`` 个工作协程共用一条队列轮转取图, 结果写入 ``captions.json``.
 
-    每张图片按 ``modes`` 顺序各请求一次(系统提示词随模式切换); 长边超过
-    ``MAX_IMAGE_EDGE`` 时先按原格式缩小尺寸再内联发送. ``force`` 为真时先
-    清除待处理图片的已有描述再重新标注; 为假时跳过已存在描述的图片. 单张失败重新
-    入队, 至多 ``MAX_RETRIES`` 次, 仍失败才记入失败并继续; 客户端错误(4xx, 429 除外)
-    不重试. 取消后不再取新图, 在途请求在下一个流式数据块处中断.
+    每张图片按 ``modes`` 顺序各请求一次(系统提示词随模式切换), 每次请求前独立抽取
+    随机抽取组; 长边超过 ``MAX_IMAGE_EDGE`` 时先按原格式缩小尺寸再内联发送.
+    ``force`` 为真时先清除待处理图片的已有描述再重新标注; 为假时跳过已存在描述的
+    图片. 单张失败重新入队, 至多 ``MAX_RETRIES`` 次, 仍失败才记入失败并继续;
+    客户端错误(4xx, 429 除外)不重试. 取消后不再取新图, 在途请求在下一个流式数据块
+    处中断.
 
     参考标签注入、NSFW 增强与「匹配标签」命中判定都取自 WD14 缓存, 故生成前先对
     缺失缓存的待处理图片补建 ``.wd14_meta``(见 ``_needs_wd14`` 与
@@ -710,23 +721,22 @@ async def run_caption(
             try:
                 wd14_groups = cache.groups(src, wd14_threshold) if cache else None
                 tag_keys = {tag_key(tag.name) for tag in (wd14_groups.tags if wd14_groups else ())}
-                instructions = _rule_texts(rules, tag_keys) + _group_texts(
-                    groups, tag_keys, rng
+                rule_texts = _rule_texts(rules, tag_keys)
+                reference = _reference_tags(
+                    wd14_groups, general_threshold, character_threshold
                 )
                 nsfw = wd14_groups is not None and nsfw_threshold is not None and any(
                     tag.name in _NSFW_RATING_TAGS and tag.score >= nsfw_threshold
                     for tag in wd14_groups.of("rating")
                 )
-                prompt = build_user_prompt(
-                    reference=_reference_tags(
-                        wd14_groups, general_threshold, character_threshold
-                    ),
-                    instructions=instructions,
-                    nsfw=nsfw,
-                )
                 image_url = await asyncio.to_thread(_image_data_url, src)
                 captions: list[str] = []
                 for mode in modes:
+                    prompt = build_user_prompt(
+                        reference=reference,
+                        instructions=rule_texts + _group_texts(groups, tag_keys, rng),
+                        nsfw=nsfw,
+                    )
                     payload: dict = {
                         "model": MODEL,
                         "messages": [
@@ -766,10 +776,18 @@ async def run_caption(
                 if permanent or attempts[src] > MAX_RETRIES:
                     progress.done += 1
                     progress.failed += 1
-                    _log(progress, f"[{progress.done}/{progress.total}] 失败: {rel} — {e}")
+                    _log(
+                        progress,
+                        f"[{progress.done}/{progress.total}] 失败: {rel} — {e!r}",
+                        exc=e,
+                    )
                 else:
                     queue.append(src)
-                    _log(progress, f"失败, 重新排队重试 {attempts[src]}/{MAX_RETRIES}: {rel} — {e}")
+                    _log(
+                        progress,
+                        f"失败, 重新排队重试 {attempts[src]}/{MAX_RETRIES}: {rel} — {e!r}",
+                        exc=e,
+                    )
             else:
                 store = stores[src.parent]
                 store[src.name] = captions
