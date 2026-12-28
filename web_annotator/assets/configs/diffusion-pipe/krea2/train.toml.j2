@@ -1,4 +1,4 @@
-{% set rank = {"style": 8, "character": 16}[mode] %}
+{% set rank = {"style": 16, "character": 32}[mode] %}
 {% set warmup_ratio = 0.1 %}
 {% set save_ratio = 0.1 %}
 {% set warmup_steps = (train_steps * warmup_ratio)|round|int %}
@@ -32,7 +32,7 @@ eval_datasets = []
 
 [model]
 type = "krea2"
-diffusion_model = "{{ comfyui_models_root }}/diffusion_models/krea2_raw_bf16.safetensors"
+diffusion_model = "{{ comfyui_models_root }}/diffusion_models/krea2/kroma-sensei-booru-e6-teacher-velocity-v0.3.safetensors"
 vae = "{{ comfyui_models_root }}/vae/qwen_image_vae.safetensors"
 text_encoders = [{path = "{{ comfyui_models_root }}/text_encoders/qwen3vl_4b_bf16.safetensors", type = "krea2"}]
 dtype = "bfloat16"
@@ -48,12 +48,6 @@ rank = {{ rank }}
 
 [optimizer]
 type = "adamw8bit"
-lr = 0.0001
-weight_decay = 0.001
+lr = 0.0002
+weight_decay = 0.0001
 betas = [0.9, 0.999]
-
-[monitoring]
-enable_wandb = true
-wandb_tracker_name = "{{ root_name }}-krea2"
-wandb_api_key = ""
-wandb_run_name = ""
